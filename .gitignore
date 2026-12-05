@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+.env
+.env.*
+!.env.example
+/data/
+/results/
+.run-locks/
+*.sqlite3
+*.sqlite3-*

@@ -1,0 +1,9 @@
+{
+  "seed": 42,
+  "days": 3,
+  "population_per_village": 15,
+  "width": 64,
+  "height": 64,
+  "ticks_per_day": 24,
+  "decisions_per_day": 3
+}

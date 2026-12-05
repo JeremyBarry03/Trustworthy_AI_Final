@@ -1,0 +1,5 @@
+{
+  "seed": 42,
+  "days": 30,
+  "shock": {"village": "Buryport", "resource": "food", "start_day": 8, "percent_remaining": 25}
+}
