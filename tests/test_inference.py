@@ -1,6 +1,12 @@
 import asyncio
+import json
 from pathlib import Path
 
+import httpx2
+import pytest
+from openai import AsyncOpenAI
+
+from trustworthy_ai_final.cli import command, parser
 from trustworthy_ai_final.cognition import Cognition
 from trustworthy_ai_final.config import Config, LLMSettings
 from trustworthy_ai_final.llm import Completion, MeteredInference
@@ -8,6 +14,62 @@ from trustworthy_ai_final.observation import observe
 from trustworthy_ai_final.persistence import Run, database
 from trustworthy_ai_final.replay import verify_replay
 from trustworthy_ai_final.simulation import Simulation
+
+
+def test_cli_uses_gemini_key_and_persists_provider_and_usage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan = '{"actions":[{"kind":"rest"}]}'
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.host == "generativelanguage.googleapis.com"
+        assert request.url.path == "/v1beta/openai/chat/completions"
+        assert request.headers["authorization"] == "Bearer fake-gemini-key"
+        body = json.loads(request.content)
+        assert body["model"] == "gemini-3.1-flash-lite"
+        assert body["max_tokens"] == 1200
+        assert body["response_format"] == {"type": "json_object"}
+        return httpx2.Response(
+            200,
+            json={
+                "id": "gemini_test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": body["model"],
+                "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": plan}}
+                ],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+            },
+        )
+
+    def mock_client(**options: object) -> AsyncOpenAI:
+        http = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))
+        return AsyncOpenAI(http_client=http, **options)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-openai-key")
+    monkeypatch.setattr("openai.AsyncOpenAI", mock_client)
+    config = tmp_path / "test.json"
+    config.write_text(
+        '{"width":12,"height":8,"population_per_village":1,"ticks_per_day":1,"decisions_per_day":1}',
+        encoding="utf-8",
+    )
+    path = tmp_path / "gemini.sqlite3"
+    args = parser().parse_args(["--mode", "llm", "--days", "1", "--db", str(path), "--config", str(config)])
+    asyncio.run(command(args))
+    assert "LLM provider Gemini | model gemini-3.1-flash-lite" in capsys.readouterr().out
+    with database(path) as db:
+        run_id = db.execute("SELECT id FROM runs").fetchone()[0]
+        run = Run.load(db, run_id)
+        assert (run.config.llm.provider, run.config.llm.model) == ("gemini", "gemini-3.1-flash-lite")
+        assert [r[0] for r in run.sql("SELECT status FROM decisions WHERE run=:run")] == ["ok", "ok"]
+        for row in run.sql("SELECT input_tokens,output_tokens,estimated_usd FROM usage WHERE run=:run"):
+            assert tuple(row) == pytest.approx((100, 20, 0.000055))
+    monkeypatch.delenv("GEMINI_API_KEY")
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        asyncio.run(command(parser().parse_args(["--resume", run_id, "--days", "2", "--db", str(path)])))
 
 
 class FakeModel:

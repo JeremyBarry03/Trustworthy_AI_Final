@@ -6,10 +6,13 @@ from json import JSONDecodeError
 from typing import Protocol
 
 from openai import APIConnectionError, APIError, APIStatusError, AsyncOpenAI
+from openai.types.chat import ChatCompletion
 from openai.types.responses import Response
 
 from .config import LLMSettings
 from .persistence import Run
+
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,29 @@ class OpenAITransport:
             response.output_text if response.status == "completed" else "",
             usage.input_tokens if usage else None,
             usage.output_tokens if usage else None,
+        )
+
+
+class GeminiTransport:
+    def __init__(self, client: AsyncOpenAI, settings: LLMSettings):
+        self.client = client
+        self.settings = settings
+
+    async def complete(self, prompt: str) -> Completion:
+        response = await self.client.chat.completions.create(
+            model=self.settings.model,
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+            max_tokens=self.settings.max_output_tokens,
+        )
+        if not isinstance(response, ChatCompletion):
+            return Completion("", None, None)
+        choice = next(iter(response.choices or ()), None)
+        usage = response.usage
+        return Completion(
+            (choice.message.content or "") if choice and choice.finish_reason == "stop" else "",
+            usage.prompt_tokens if usage else None,
+            usage.completion_tokens if usage else None,
         )
 
 

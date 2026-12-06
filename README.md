@@ -36,17 +36,19 @@ uv run python main.py --reset $runId
 
 ## LLM mode
 
-Copy `.env.example` to `.env` and set `OPENAI_API_KEY` there, or supply that environment variable through your shell. Local credentials, databases and results are ignored by Git.
+Copy `.env.example` to `.env` and set `GEMINI_API_KEY` or `OPENAI_API_KEY` there, or supply the key through your shell. With both keys set, new runs default to Gemini. The CLI prints the provider and model and saves both with the run so a resume uses the same configuration. Local credentials, databases and results are ignored by Git.
 
 ```powershell
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
-# Set OPENAI_API_KEY in .env before starting this run.
+# Set GEMINI_API_KEY or OPENAI_API_KEY in .env before starting this run.
 uv run python main.py --mode llm --days 30 --export results/llm.json
 ```
 
-One compiled LangGraph accepts a fresh private observation per resident. The workflow combines visible tiles and neighbors with retrieved episodes, assesses needs and prompts for an intended plan. Periodic reflection and reflection after significant experiences use the same request. The OpenAI Responses API returns JSON. Pydantic enforces the action vocabulary, field types, message lengths and plan bounds. Each failed decision becomes a recorded wait with a reason.
+One compiled LangGraph accepts a fresh private observation per resident. The workflow combines visible tiles and neighbors with retrieved episodes, assesses needs and prompts for an intended plan. Periodic reflection and reflection after significant experiences use the same request. Both providers return JSON. Pydantic enforces the action vocabulary, field types, message lengths and plan bounds. Each failed decision becomes a recorded wait with a reason.
 
-The default uses `gpt-5-mini`, four concurrent requests, a 45-second timeout, one transient retry and a **$2 estimated spending limit per run**. Input/output prices are configurable USD per million tokens. Set both prices when changing models. Requests reserve a conservative estimate before transmission. Reported token usage settles the reservation. A timeout, interrupted process or missing usage retains the estimate. This bounds admission under the configured prices. The provider's invoice can differ, including from input caching. OpenAI currently labels the requested model deprecated. [OpenAI model details and pricing](https://developers.openai.com/api/docs/models/gpt-5-mini)
+Gemini defaults to `gemini-3.1-flash-lite` and OpenAI defaults to `gpt-5-mini`. In a JSON config, set `llm.provider` to `gemini` or `openai` to choose explicitly. An explicit `llm.model` starting with `gemini-` selects Gemini if the provider is omitted. Other explicit models select OpenAI. Set both per-million-token prices when changing models. [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite) · [OpenAI model details and pricing](https://developers.openai.com/api/docs/models/gpt-5-mini)
+
+Both providers default to four concurrent requests, a 45-second timeout, one transient retry and a **$2 estimated spending limit per run**. Requests reserve a conservative estimate before transmission. Reported token usage settles the reservation. A timeout, interrupted process or missing usage retains the estimate. The provider's invoice can differ, including from input caching and free-tier usage.
 
 ## Mechanics and persistence
 

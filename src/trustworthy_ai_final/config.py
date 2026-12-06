@@ -11,6 +11,7 @@ Natural = Literal["food", "water", "timber", "stone", "iron"]
 Item = Literal["food", "water", "timber", "stone", "iron", "pick", "basket"]
 Land = Literal["grassland", "farmland", "riverbank", "pines", "ridge"]
 Capacity = Annotated[int, Field(ge=0, le=1_000_000)]
+LLMProvider = Literal["openai", "gemini"]
 TRAITS = ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism")
 VILLAGES: tuple[Village, Village] = ("Buryport", "Greylock")
 
@@ -91,6 +92,7 @@ class SocialRules(Settings):
 
 
 class LLMSettings(Settings):
+    provider: LLMProvider = "openai"
     model: str = Field("gpt-5-mini", min_length=1)
     max_concurrency: int = Field(4, ge=1, le=64)
     timeout_seconds: float = Field(45, gt=0)
@@ -100,6 +102,18 @@ class LLMSettings(Settings):
     budget_usd: float = Field(2, ge=0)
     max_input_bytes: int = Field(10000, ge=4096, le=100000)
     max_output_tokens: int = Field(1200, ge=64, le=8000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def apply_provider_defaults(cls, values: object) -> object:
+        if isinstance(values, dict) and values.get("provider") == "gemini":
+            return {
+                "model": "gemini-3.1-flash-lite",
+                "input_usd_per_million": 0.25,
+                "output_usd_per_million": 1.50,
+                **values,
+            }
+        return values
 
 
 class Config(Settings):

@@ -13,10 +13,32 @@ from dotenv import load_dotenv
 
 from .analytics import export_results
 from .baseline import Baseline
-from .config import Config
+from .config import Config, LLMProvider, LLMSettings
 from .persistence import Run, database
 from .replay import verify_replay
 from .simulation import Simulation
+
+
+def _api_key(provider: LLMProvider) -> str:
+    name = "GEMINI_API_KEY" if provider == "gemini" else "OPENAI_API_KEY"
+    key = os.getenv(name, "").strip()
+    if not key:
+        raise ValueError(f"Set {name} in the environment or .env for this LLM run")
+    return key
+
+
+def _configure_new_llm_run(config: Config) -> Config:
+    load_dotenv(Path.cwd() / ".env")
+    settings = config.llm
+    provider = settings.provider
+    if "provider" not in settings.model_fields_set:
+        if "model" in settings.model_fields_set:
+            provider = "gemini" if settings.model.startswith("gemini-") else "openai"
+        elif os.getenv("GEMINI_API_KEY", "").strip():
+            provider = "gemini"
+    resolved = LLMSettings.model_validate({**settings.model_dump(exclude_unset=True), "provider": provider})
+    _api_key(provider)
+    return config.model_copy(update={"llm": resolved})
 
 
 @contextmanager
@@ -102,14 +124,24 @@ async def drive(run: Run, days: int, verbosity: str) -> None:
     from openai import AsyncOpenAI
 
     from .cognition import Cognition
-    from .llm import MeteredInference, OpenAITransport
+    from .llm import GEMINI_BASE_URL, GeminiTransport, MeteredInference, OpenAITransport, Transport
 
     load_dotenv(Path.cwd() / ".env")
-    if not os.getenv("OPENAI_API_KEY"):
-        raise ValueError("LLM mode requires OPENAI_API_KEY in the environment or .env")
     settings = run.config.llm
-    async with AsyncOpenAI(timeout=settings.timeout_seconds, max_retries=0) as client:
-        cognition = Cognition(run.config, MeteredInference(run, OpenAITransport(client, settings)))
+    api_key = _api_key(settings.provider)
+    use_gemini = settings.provider == "gemini"
+    provider_name = "Gemini" if use_gemini else "OpenAI"
+    print(f"LLM provider {provider_name} | model {settings.model}", flush=True)
+    async with AsyncOpenAI(
+        api_key=api_key,
+        base_url=GEMINI_BASE_URL if use_gemini else None,
+        timeout=settings.timeout_seconds,
+        max_retries=0,
+    ) as client:
+        transport: Transport = (
+            GeminiTransport(client, settings) if use_gemini else OpenAITransport(client, settings)
+        )
+        cognition = Cognition(run.config, MeteredInference(run, transport))
         await Simulation(run, cognition).advance(ticks, report)
 
 
@@ -139,7 +171,10 @@ async def command(args: argparse.Namespace) -> None:
             if args.reset:
                 run = Run.create(db, run.config)
         else:
-            run = Run.create(db, Config.read(args.config, mode=args.mode, seed=args.seed, days=args.days))
+            config = Config.read(args.config, mode=args.mode, seed=args.seed, days=args.days)
+            if config.mode == "llm":
+                config = _configure_new_llm_run(config)
+            run = Run.create(db, config)
         print(
             f"Run {run.id} | {run.config.mode} | seed {run.config.seed} | {args.db} | tick {run.tick}",
             flush=True,
