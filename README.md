@@ -34,6 +34,44 @@ uv run python main.py --reset $runId
 
 `--days` sets the total simulated horizon measured from tick zero. Resume alone finishes the original configured duration. Ctrl+C leaves a resumable checkpoint. Reset starts a new run ID with the saved initial conditions. Replay constructs a temporary database, runs the saved intentions against the same mechanics and compares a SHA-256 digest covering world state, experiences, interactions, decisions, costs, metrics and ordered events. Use the same source revision and lockfile for replay.
 
+## Pygame desktop
+
+From the repository root, open the simulator with the following commands.
+
+```powershell
+uv sync --locked
+uv run python main.py --gui
+```
+
+The desktop opens paused in World with 15 residents per village under the default configuration. Baseline runs offline. For hosted decisions, set a provider key as described below and use `uv run python main.py --gui --mode llm`. The toolbar shows the resolved provider, simulated clock, living population and estimated spend at the displayed checkpoint. A simulated day begins at 00:00 and spans the configured number of ticks.
+
+The [World atlas](docs/world.png) and [Network explorer](docs/networks.png) screenshots show the same baseline run at tick 48 with seed 42.
+
+| Screen | Controls and evidence |
+| --- | --- |
+| **World** | Drag to pan, scroll to zoom around the pointer, click the minimap to travel, or use **Recenter**. Select or hover a sprite to inspect its last committed action. **Follow** tracks a resident. Residents sharing a tile occupy separate spots inside it. Toggle names, activities, deposits or the village boundary. Hover a tile with **Resources** enabled to see quantities. The census shows living inventories, available deposits and trailing-day flows. Scroll the event ledger and click an entry to select its actor. |
+| **Networks** | Select Social, Economic or Information. Click a node to highlight incoming and outgoing neighbors. Drag nodes or the background, scroll to zoom, and click an edge for its attributes and recent interactions. Enter part of a resident name and press Enter to select a match. Toggle villages, cross-village edges, minimum weight, arrows, labels and community rings. Cycle **Layout** and **Node size**. **Expand graph** hides the side panels and F11 toggles desktop fullscreen. |
+| **Agents** | Search or scroll the directory. Select a resident for condition, Big Five traits, inventory, intentions, memories, reflections, last-seen tiles, directional trust, exchanges and messages. The social neighborhood links to other profiles. **Locate on map** and **Inspect network** carry the selection across tabs. |
+| **Analytics** | Choose a chart group and hover a completed day for exact values. Village stores count food and water held by living residents. Barter volume counts units sent, and trade counts include a participating village once per accepted offer. Network charts can compare layers or compare villages within one layer. The timeline rebuilds a selected tick in a temporary database from saved decisions, including for hosted runs. **Live state** returns to the current checkpoint. |
+
+**Clock and checkpoints.** Space toggles Play and Pause. The period key advances one tick. **+1 day** advances the configured number of ticks, and speed cycles through 1×, 2×, 4× and 8×. Keys 1–4 select the tabs. Play stops at the configured horizon. Manual steps can continue beyond it. Pause lets the current tick finish. Closing during hosted inference cancels outstanding work, releases the writer lock and preserves committed decisions and cost reservations for resumption.
+
+**Run menu.** Every completed tick is already saved. Use **Save checkpoint** to confirm its tick, **Resume a saved run** to switch, or **Start a new run** to choose the policy and conditions. New runs inherit the current configuration and get a new ID. The drought preset retains 25% of Buryport food renewal from day one. The abundance preset doubles the configured food capacity ceilings in both villages. The closed crossing uses the engine's existing access rule. The engine records the selected intervention at settlement. Creating a new run or replacing an export requires confirmation.
+
+```powershell
+uv run python main.py --gui --mode baseline --seed 42 --days 30
+uv run python main.py --gui --config experiments/buryport_drought.json
+uv run python main.py --list
+$runId = Read-Host "Saved run ID"
+uv run python main.py --gui --resume $runId
+```
+
+**Network measures.** Social edge width uses interaction count and edge color encodes positive, neutral or negative trust. Economic width uses units transferred, including gifts and both barter legs. Information width counts transmissions. **Last simulated day** recomputes counts from messages in that tick window. A gold midpoint marks a cross-village edge. Metrics use the displayed, filtered graph. Community counts include isolated residents as singleton groups. PageRank uses nonnegative interaction weights. Undefined assortativity displays as N/A. The communication ledger supplies evidence of delivery only.
+
+**Exports and history.** Analytics writes the full backend JSON export or a long-form daily CSV under `results/<run-id>-t<tick>.*`. With `--export PATH.json`, reaching the horizon requests a JSON export to that path. CSV columns are `run_id,day,tick,metric,value`. Existing databases gain a table for end-of-day village observations. Charts leave gaps for older village measurements the original checkpoint lacks. Historical reconstruction can recover them by executing recorded decisions offline. Its duration increases with the target tick.
+
+**Art and inspection limits.** The original pixel tiles and sprites are generated locally in `src/trustworthy_ai_final/ui/pixels.py`. The crossing is a mountain pass. Riverbanks are traversable. Shelter and garden sprites require recorded construction. The backend has no separate bridge or mine building type. The ledger shows the latest 600 events. Profiles show recent memories, reflections and 24 last-seen tiles, with up to 32 transfer or message records per ordered pair. JSON includes the full event and exchange ledgers.
+
 ## LLM mode
 
 Copy `.env.example` to `.env` and set `GEMINI_API_KEY` or `OPENAI_API_KEY` there, or supply the key through your shell. With both keys set, new runs default to Gemini. The CLI prints the provider and model and saves both with the run so a resume uses the same configuration. Local credentials, databases and results are ignored by Git.

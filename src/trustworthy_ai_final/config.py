@@ -12,6 +12,12 @@ Item = Literal["food", "water", "timber", "stone", "iron", "pick", "basket"]
 Land = Literal["grassland", "farmland", "riverbank", "pines", "ridge"]
 Capacity = Annotated[int, Field(ge=0, le=1_000_000)]
 LLMProvider = Literal["openai", "gemini"]
+CONDITIONS = {
+    "configured": "Configured settings",
+    "drought": "Buryport food drought",
+    "abundance": "Double food capacity",
+    "closed": "Close village crossing",
+}
 TRAITS = ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism")
 VILLAGES: tuple[Village, Village] = ("Buryport", "Greylock")
 
@@ -118,6 +124,7 @@ class LLMSettings(Settings):
 
 class Config(Settings):
     seed: int = 42
+    named_agents: bool = True
     mode: Literal["baseline", "llm"] = "baseline"
     days: PositiveInt = 3
     width: int = Field(64, ge=12, le=256)
@@ -150,6 +157,21 @@ class Config(Settings):
         if self.decisions_per_day > self.ticks_per_day:
             raise ValueError("decisions_per_day cannot exceed ticks_per_day")
         return self
+
+    def with_condition(self, condition: str) -> Self:
+        """Resolve a new experiment before the seeded world is generated."""
+        if condition == "configured":
+            return self
+        if condition == "drought":
+            return self.model_copy(update={"shock": Shock(start_day=1)})
+        if condition == "closed":
+            return self.model_copy(update={"cross_village_access": False})
+        if condition == "abundance":
+            regions = {}
+            for name, biome in (("buryport", self.buryport), ("greylock", self.greylock)):
+                regions[name] = Biome.model_validate({**biome.model_dump(), "food": biome.food * 2})
+            return self.model_copy(update=regions)
+        raise ValueError(f"Unknown environmental condition {condition!r}")
 
     @classmethod
     def read(cls, path: Path | None, **overrides: object) -> Self:

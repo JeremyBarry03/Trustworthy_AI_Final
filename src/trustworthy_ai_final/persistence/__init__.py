@@ -25,8 +25,11 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            script = Path(__file__).with_name("001_initial.sql").read_text(encoding="utf-8")
+        migrations = ("001_initial.sql", "002_village_history.sql")
+        if version > len(migrations):
+            raise ValueError(f"Unsupported SQLite schema version {version}")
+        for number, filename in enumerate(migrations[version:], start=version + 1):
+            script = Path(__file__).with_name(filename).read_text(encoding="utf-8")
             # executescript commits an open transaction; execute complete statements under our lock.
             statement = ""
             for line in script.splitlines(keepends=True):
@@ -34,9 +37,7 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
                 if sqlite3.complete_statement(statement):
                     db.execute(statement)
                     statement = ""
-            db.execute("PRAGMA user_version=1")
-        elif version != 1:
-            raise ValueError(f"Unsupported SQLite schema version {version}")
+            db.execute(f"PRAGMA user_version={number}")
         db.commit()
         yield db
     finally:
@@ -54,16 +55,29 @@ class Run:
         row = db.execute("SELECT config FROM runs WHERE id=?", (run_id,)).fetchone()
         if row is None:
             raise ValueError(f"Unknown simulation run {run_id!r}")
-        return cls(db, run_id, Config.model_validate_json(row["config"]))
+        fields = json.loads(row["config"])
+        fields.setdefault("named_agents", False)
+        return cls(db, run_id, Config.model_validate(fields))
 
     @classmethod
-    def create(cls, db: sqlite3.Connection, config: Config) -> "Run":
+    def create(cls, db: sqlite3.Connection, config: Config, *, condition: str = "configured") -> "Run":
         from ..world import populate
 
+        config = config.with_condition(condition)
         run = cls(db, uuid4().hex, config)
         with run.transaction():
             run.sql("INSERT INTO runs(id,config) VALUES(:run,:config)", config=config.model_dump_json())
             populate(run)
+            if condition != "configured":
+                run.event(
+                    0,
+                    "experiment_condition",
+                    condition=condition,
+                    cross_village_access=config.cross_village_access,
+                    buryport_food_capacity=config.buryport.food,
+                    greylock_food_capacity=config.greylock.food,
+                    shock=config.shock.model_dump() if config.shock else None,
+                )
         return run
 
     def sql(self, statement: str, **values: object) -> sqlite3.Cursor:

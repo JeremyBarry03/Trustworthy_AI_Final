@@ -79,6 +79,10 @@ def network_metrics(graph: nx.DiGraph) -> dict[str, object]:
     expected = sum(outgoing[k] * incoming[k] for k in outgoing)
     denominator = edges * edges - expected
     assortativity = ((edges - cross) * edges - expected) / denominator if denominator else None
+    try:
+        pagerank = nx.pagerank(graph, weight="weight", max_iter=500)
+    except nx.PowerIterationFailedConvergence:
+        pagerank = None
     return {
         "edges": edges,
         "density": nx.density(graph),
@@ -87,6 +91,6 @@ def network_metrics(graph: nx.DiGraph) -> dict[str, object]:
         "village_assortativity": assortativity,
         "degree_centrality": nx.degree_centrality(graph),
         "betweenness": nx.betweenness_centrality(graph),
-        "pagerank": nx.pagerank(graph, weight="weight", max_iter=500),
+        "pagerank": pagerank,
         "communities": sorted(sorted(c) for c in communities),
     }

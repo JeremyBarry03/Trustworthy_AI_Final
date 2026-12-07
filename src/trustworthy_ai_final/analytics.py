@@ -1,8 +1,13 @@
 """Daily flows, end-of-day stocks and cumulative network measures."""
 
+import csv
 import json
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import networkx as nx
 
 from .config import VILLAGES
 from .networks import Networks, network_metrics
@@ -17,7 +22,94 @@ def gini(values: list[int]) -> float:
     return sum((2 * i - n - 1) * v for i, v in enumerate(sorted(values), 1)) / (n * total)
 
 
-def summarize(run: Run, tick: int) -> dict:
+def village_totals(run: Run, tick: int) -> dict:
+    """Current living inventories and flows over the trailing simulated day."""
+    totals: dict[str, dict] = {
+        v: {
+            "population": 0,
+            "inventory": {},
+            "production": 0,
+            "consumption": 0,
+            "trades": 0,
+            "volume": 0,
+            "cross_volume": 0,
+            "gifts": 0,
+            "cooperation": 0,
+        }
+        for v in VILLAGES
+    }
+    wealth: dict[str, dict[int, int]] = {v: {} for v in VILLAGES}
+    for row in run.sql("""SELECT a.id,a.home,i.item,i.quantity FROM agents a LEFT JOIN inventory i
+            ON i.run=a.run AND i.agent=a.id WHERE a.run=:run AND a.health>0"""):
+        village = row["home"]
+        wealth[village][row["id"]] = wealth[village].get(row["id"], 0) + (row["quantity"] or 0)
+        if row["item"]:
+            stock = totals[village]["inventory"]
+            stock[row["item"]] = stock.get(row["item"], 0) + row["quantity"]
+    for village, residents in wealth.items():
+        totals[village]["population"] = len(residents)
+        totals[village]["gini"] = gini(list(residents.values())) if residents else None
+    window = {"start": tick - run.config.ticks_per_day, "end": tick}
+    for row in run.sql(
+        """SELECT a.home,e.kind,e.detail FROM events e JOIN agents a
+            ON e.run=a.run AND e.actor=a.id WHERE e.run=:run AND e.tick>:start AND e.tick<=:end
+            AND e.kind IN ('gather','consume','give','accept_trade','accept_agreement')""",
+        **window,
+    ):
+        group = totals[row["home"]]
+        kind = row["kind"]
+        if kind == "gather":
+            detail = json.loads(row["detail"])
+            region = VILLAGES[int(detail["origin"][0] >= run.config.width // 2)]
+            totals[region]["production"] += detail["quantity"]
+        elif kind == "consume":
+            group["consumption"] += 1
+        else:
+            group["cooperation"] += 1
+            group["gifts"] += kind == "give"
+    for r in run.sql(
+        """SELECT a.home,count(DISTINCT t.proposal),sum(t.quantity),
+            sum(CASE WHEN a.home != b.home THEN t.quantity ELSE 0 END)
+            FROM transfers t JOIN agents a ON t.run=a.run AND t.sender=a.id
+            JOIN agents b ON t.run=b.run AND t.recipient=b.id WHERE t.run=:run
+            AND t.proposal IS NOT NULL AND t.tick>:start AND t.tick<=:end GROUP BY a.home""",
+        **window,
+    ):
+        totals[r[0]].update(trades=r[1], volume=r[2], cross_volume=r[3])
+    return totals
+
+
+def village_day(run: Run, tick: int, graphs: Networks, report: dict) -> dict:
+    totals = village_totals(run, tick)
+    usage = run.sql(
+        """SELECT a.home,count(u.agent),coalesce(sum(u.input_tokens),0),
+                 coalesce(sum(u.output_tokens),0),coalesce(sum(u.estimated_usd),0)
+                 FROM agents a LEFT JOIN usage u ON a.run=u.run AND a.id=u.agent AND u.tick<=:tick
+                 WHERE a.run=:run GROUP BY a.home""",
+        tick=tick,
+    )
+    for home, calls, inputs, outputs, usd in usage:
+        totals[home]["llm"] = {
+            "calls": calls,
+            "input_tokens": inputs,
+            "output_tokens": outputs,
+            "estimated_usd": usd,
+        }
+    for village, stats in totals.items():
+        stats["networks"] = {}
+        for layer, graph in vars(graphs).items():
+            residents = {i for i, attrs in graph.nodes(data=True) if attrs["village"] == village}
+            stats["networks"][layer] = {
+                "density": nx.density(graph.subgraph(residents)),
+                "cross_edges": sum(s in residents and t not in residents for s, t in graph.edges),
+                "communities": sum(
+                    not residents.isdisjoint(group) for group in report["networks"][layer]["communities"]
+                ),
+            }
+    return totals
+
+
+def summarize(run: Run, tick: int, graphs: Networks | None = None) -> dict:
     start = tick - run.config.ticks_per_day
     population = dict(run.sql("SELECT home,sum(health>0) FROM agents WHERE run=:run GROUP BY home"))
     production: Counter[str] = Counter()
@@ -67,7 +159,7 @@ def summarize(run: Run, tick: int) -> dict:
         FROM usage WHERE run=:run AND tick<=:tick""",
         tick=tick,
     ).fetchone()
-    graphs = Networks.from_run(run)
+    graphs = graphs or Networks.from_run(run)
     return {
         "day": tick // run.config.ticks_per_day,
         "tick": tick,
@@ -107,8 +199,6 @@ def summarize(run: Run, tick: int) -> dict:
 
 def export_results(run: Run, path: Path) -> None:
     """Stream JSON arrays so long runs do not need to fit in memory."""
-    from tempfile import NamedTemporaryFile
-
     path.parent.mkdir(parents=True, exist_ok=True)
     queries = {
         "agents": "SELECT id,name,home,x,y,traits,health,hunger,thirst,energy,short_goal,long_goal FROM agents WHERE run=:run ORDER BY id",
@@ -119,6 +209,7 @@ def export_results(run: Run, path: Path) -> None:
         "relationships": "SELECT source,target,trust,interactions,cooperation,last_tick FROM relationships WHERE run=:run ORDER BY source,target",
         "structures": "SELECT x,y,kind,builder,tick FROM structures WHERE run=:run ORDER BY x,y,kind",
         "daily_metrics": "SELECT tick,report FROM metrics WHERE run=:run ORDER BY tick",
+        "village_history": "SELECT tick,report FROM village_history WHERE run=:run ORDER BY tick",
         "events": "SELECT tick,actor,target,kind,detail FROM events WHERE run=:run ORDER BY id",
         "decisions": "SELECT tick,agent,status,plan FROM decisions WHERE run=:run ORDER BY tick,agent",
         "llm_usage": "SELECT tick,agent,attempt,status,input_tokens,output_tokens,estimated_usd FROM usage WHERE run=:run ORDER BY tick,agent,attempt",
@@ -149,3 +240,40 @@ def export_results(run: Run, path: Path) -> None:
     finally:
         if temporary:
             temporary.unlink(missing_ok=True)
+
+
+def daily_history(run: Run) -> Iterator[dict]:
+    for metrics, regional in run.sql("""SELECT m.report,v.report FROM metrics m
+            LEFT JOIN village_history v USING(run,tick) WHERE m.run=:run ORDER BY m.tick"""):
+        report = json.loads(metrics)
+        report["villages"] = json.loads(regional) if regional else {}
+        yield report
+
+
+def export_csv(run: Run, path: Path) -> None:
+    """Long-form CSV of scalar daily metrics, including per-village measurements."""
+
+    def leaves(values: dict, prefix: str = "") -> Iterator[tuple[str, float | int | None]]:
+        for name, value in values.items():
+            key = f"{prefix}.{name}" if prefix else str(name)
+            if isinstance(value, dict):
+                yield from leaves(value, key)
+            elif isinstance(value, (float, int)) or value is None:
+                yield key, value
+            elif name == "communities":
+                yield key + ".count", len(value)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp: Path | None = None
+    try:
+        with NamedTemporaryFile("w", encoding="utf-8", newline="", dir=path.parent, delete=False) as output:
+            temp = Path(output.name)
+            out = csv.writer(output)
+            out.writerow(("run_id", "day", "tick", "metric", "value"))
+            for day in daily_history(run):
+                for key, value in leaves(day):
+                    out.writerow((run.id, day["day"], day["tick"], key, value))
+        temp.replace(path)
+    finally:
+        if temp:
+            temp.unlink(missing_ok=True)

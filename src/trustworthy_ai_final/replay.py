@@ -1,6 +1,8 @@
 """Re-execute recorded intentions under the pinned mechanics and compare the full state."""
 
+import asyncio
 import hashlib
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -62,23 +64,38 @@ def state_digest(run: Run) -> str:
     return digest.hexdigest()
 
 
+async def reconstruct(source: Run, target: Run, tick: int) -> None:
+    """Rebuild an offline checkpoint using only the saved decisions and usage ledger."""
+    if target.tick or not 0 <= tick <= source.tick:
+        raise ValueError("Replay needs a fresh target and a committed source tick")
+    for row in source.sql(
+        "SELECT detail FROM events WHERE run=:run AND tick=0 AND kind='experiment_condition' ORDER BY id"
+    ):
+        target.event(0, "experiment_condition", **json.loads(row["detail"]))
+    target.many(
+        "INSERT INTO usage VALUES(:run,:tick,:agent,:attempt,:status,:input_tokens,:output_tokens,:estimated_usd)",
+        (dict(r) for r in source.sql("SELECT * FROM usage WHERE run=:run AND tick<=:tick", tick=tick)),
+    )
+    engine = Simulation(target, Recorded(source))
+    for _ in range(tick):
+        await engine.step()
+        await asyncio.sleep(0)
+
+
 async def verify_replay(source: Run) -> str:
     with TemporaryDirectory() as temporary, database(Path(temporary) / "replay.sqlite3") as db:
         target = Run.create(db, source.config)
         source.db.execute("BEGIN")
         try:
             tick = source.tick
-            target.many(
-                """INSERT INTO usage VALUES(:run,:tick,:agent,:attempt,:status,:input_tokens,:output_tokens,:estimated_usd)""",
-                (
-                    dict(r)
-                    for r in source.sql("SELECT * FROM usage WHERE run=:run AND tick<=:tick", tick=tick)
-                ),
-            )
-            await Simulation(target, Recorded(source)).advance(tick)
+            await reconstruct(source, target, tick)
             expected = state_digest(source)
             if state_digest(target) != expected:
                 raise ValueError(f"Replay diverged from recorded run {source.id} at or before tick {tick}")
+            reconstructed = dict(target.sql("SELECT tick,report FROM village_history WHERE run=:run"))
+            for day, report in source.sql("SELECT tick,report FROM village_history WHERE run=:run"):
+                if reconstructed.get(day) != report:
+                    raise ValueError(f"Village history diverged at tick {day}")
             return expected
         finally:
             source.db.rollback()

@@ -8,9 +8,10 @@ from collections.abc import Callable
 from pydantic import TypeAdapter
 
 from .actions import Action, Plan, Simple
-from .analytics import summarize
+from .analytics import summarize, village_day
 from .baseline import Decision, Policy
 from .mechanics import execute, metabolize
+from .networks import Networks
 from .observation import Observation, learn, observe
 from .persistence import Run, encode
 
@@ -59,7 +60,15 @@ class Simulation:
             scheduled = (tick - 1) % cfg.ticks_per_day in self.phases
             views = [observe(run, a, tick) for a in active] if scheduled else []
         # Every view was detached before any policy was invoked.
-        decisions = await asyncio.gather(*(self._choose(view) for view in views))
+        requests = [asyncio.create_task(self._choose(view)) for view in views]
+        try:
+            decisions = await asyncio.gather(*requests)
+        except BaseException:
+            # Drain sibling requests before releasing the writer or reusing the engine.
+            for request in requests:
+                request.cancel()
+            await asyncio.gather(*requests, return_exceptions=True)
+            raise
         with run.transaction():
             if run.tick != tick - 1:
                 raise RuntimeError("Another writer advanced this simulation")
@@ -101,8 +110,14 @@ class Simulation:
             metabolize(run, tick)
             run.sql("UPDATE runs SET tick=:tick WHERE id=:run", tick=tick)
             if tick % cfg.ticks_per_day == 0:
-                report = summarize(run, tick)
+                graphs = Networks.from_run(run)
+                report = summarize(run, tick, graphs)
                 run.sql("INSERT INTO metrics VALUES(:run,:tick,:report)", tick=tick, report=encode(report))
+                run.sql(
+                    "INSERT INTO village_history VALUES(:run,:tick,:report)",
+                    tick=tick,
+                    report=encode(village_day(run, tick, graphs, report)),
+                )
                 return report
         return None
 

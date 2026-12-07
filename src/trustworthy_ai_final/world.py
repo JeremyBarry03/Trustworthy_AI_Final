@@ -10,6 +10,38 @@ if TYPE_CHECKING:
     from .persistence import Run
 
 Terrain = Literal["grassland", "farmland", "riverbank", "pines", "ridge", "pass", "cliff"]
+FIRST_NAMES = (
+    "Ada",
+    "Alice",
+    "Arthur",
+    "Clara",
+    "Dylan",
+    "Elias",
+    "Elliot",
+    "Ethan",
+    "Felix",
+    "Harold",
+    "Henry",
+    "Iris",
+    "Ivy",
+    "James",
+    "Leah",
+    "Mabel",
+    "Mara",
+    "Nathan",
+    "Oliver",
+    "Ronan",
+    "Rose",
+    "Samuel",
+    "Theo",
+    "Willow",
+    "Amelia",
+    "Beatrice",
+    "Edwin",
+    "Freya",
+    "Hazel",
+    "Rowan",
+)
 TERRAIN_RESOURCES = {
     "grassland": ("food", "timber"),
     "farmland": ("food", "water"),
@@ -80,7 +112,12 @@ def populate(run: "Run") -> None:
                 """INSERT INTO agents(run,id,name,home,x,y,traits,short_goal,long_goal)
                     VALUES(:run,:id,:name,:village,:x,:y,:traits,'Meet immediate needs','Learn how to sustain myself')""",
                 id=agent,
-                name=f"Resident {agent:03}",
+                name=(
+                    FIRST_NAMES[(agent - 1) % len(FIRST_NAMES)]
+                    + (f" {1 + (agent - 1) // len(FIRST_NAMES)}" if agent > len(FIRST_NAMES) else "")
+                    if cfg.named_agents
+                    else f"Resident {agent:03}"
+                ),
                 village=village,
                 x=x,
                 y=y,

@@ -1,0 +1,59 @@
+"""Presentation state shared by the four screens."""
+
+import json
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+from .snapshot import Snapshot
+
+
+@lru_cache(maxsize=2)
+def _days(history: bytes) -> list[dict]:
+    return json.loads(history)
+
+
+@dataclass
+class View:
+    frame: Snapshot
+    values: dict = field(init=False)
+    residents: dict[int, dict] = field(init=False)
+    selected: int | None = None
+    tab: str = "World"
+
+    def __post_init__(self) -> None:
+        self.values = json.loads(self.frame.payload)
+        self.values["history"] = _days(self.frame.history)
+        self.residents = {a["id"]: a for a in self.values["agents"]}
+
+    @property
+    def past(self) -> bool:
+        return self.frame.live_tick != self.frame.tick
+
+    def name(self, resident: int | None) -> str:
+        return self.residents[resident]["name"] if resident in self.residents else "World"
+
+
+def description(action: dict) -> str:
+    kind = action.get("kind", "")
+    details = {k: v for k, v in action.items() if k not in ("kind", "origin", "intention", "partner")}
+    if kind == "gather" and "quantity" in details:
+        return f"gathered {details.get('quantity', '')} {details.get('resource', '')}".replace("  ", " ")
+    if kind == "move" and "arrived" in details:
+        return f"moved to {tuple(details['arrived'])}"
+    if kind == "settled":
+        return f"{details.get('population')} residents settled"
+    if kind == "rejected":
+        return f"{action.get('intention', {}).get('kind', 'Action')} rejected · {details.get('reason', '')}"
+    return " · ".join([kind.replace("_", " ")] + [f"{k.replace('_', ' ')} {v}" for k, v in details.items()])
+
+
+def event_text(view: View, event: dict) -> str:
+    who = view.name(event["actor"]) if event["actor"] is not None else ""
+    target = f" → {view.name(event['target'])}" if event["target"] is not None else ""
+    return f"{who}{target}  {description({'kind': event['kind'], **event['detail']})}".strip()
+
+
+def clock_text(tick: int, ticks_per_day: int) -> str:
+    day, phase = divmod(tick, ticks_per_day)
+    hours, minutes = divmod(phase * 1440 // ticks_per_day, 60)
+    return f"Day {day + 1}   {hours:02}:{minutes:02}"

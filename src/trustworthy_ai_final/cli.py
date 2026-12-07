@@ -5,8 +5,8 @@ import asyncio
 import logging
 import os
 import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -27,7 +27,7 @@ def _api_key(provider: LLMProvider) -> str:
     return key
 
 
-def _configure_new_llm_run(config: Config) -> Config:
+def configure_new_llm_run(config: Config) -> Config:
     load_dotenv(Path.cwd() / ".env")
     settings = config.llm
     provider = settings.provider
@@ -42,7 +42,7 @@ def _configure_new_llm_run(config: Config) -> Config:
 
 
 @contextmanager
-def _writer(path: Path, run: Run) -> Iterator[None]:
+def writer(path: Path, run: Run) -> Iterator[None]:
     # SQLite's OS file lock is released even if a process dies during hosted inference.
     locks = path.parent / ".run-locks"
     locks.mkdir(exist_ok=True)
@@ -59,6 +59,7 @@ def _writer(path: Path, run: Run) -> Iterator[None]:
 
 def parser() -> argparse.ArgumentParser:
     args = argparse.ArgumentParser(description="DATA405 artificial civilization simulator")
+    args.add_argument("--gui", action="store_true", help="open the interactive Pygame simulator")
     selection = args.add_mutually_exclusive_group()
     selection.add_argument("--resume", metavar="RUN_ID")
     selection.add_argument(
@@ -118,8 +119,18 @@ async def drive(run: Run, days: int, verbosity: str) -> None:
                     f"  tick {row['tick']} | {row['actor']} -> {row['target']} | {row['kind']} {row['detail']}"
                 )
 
+    async with open_simulation(run) as simulation:
+        if run.config.mode == "llm":
+            settings = run.config.llm
+            provider = "Gemini" if settings.provider == "gemini" else "OpenAI"
+            print(f"LLM provider {provider} | model {settings.model}", flush=True)
+        await simulation.advance(ticks, report)
+
+
+@asynccontextmanager
+async def open_simulation(run: Run) -> AsyncIterator[Simulation]:
     if run.config.mode == "baseline":
-        await Simulation(run, Baseline(run.config)).advance(ticks, report)
+        yield Simulation(run, Baseline(run.config))
         return
     from openai import AsyncOpenAI
 
@@ -130,8 +141,6 @@ async def drive(run: Run, days: int, verbosity: str) -> None:
     settings = run.config.llm
     api_key = _api_key(settings.provider)
     use_gemini = settings.provider == "gemini"
-    provider_name = "Gemini" if use_gemini else "OpenAI"
-    print(f"LLM provider {provider_name} | model {settings.model}", flush=True)
     async with AsyncOpenAI(
         api_key=api_key,
         base_url=GEMINI_BASE_URL if use_gemini else None,
@@ -142,10 +151,10 @@ async def drive(run: Run, days: int, verbosity: str) -> None:
             GeminiTransport(client, settings) if use_gemini else OpenAITransport(client, settings)
         )
         cognition = Cognition(run.config, MeteredInference(run, transport))
-        await Simulation(run, cognition).advance(ticks, report)
+        yield Simulation(run, cognition)
 
 
-async def command(args: argparse.Namespace) -> None:
+def validate_arguments(args: argparse.Namespace) -> None:
     saved = args.resume or args.replay or args.reset or args.export_run
     if (saved or args.list) and any(x is not None for x in (args.config, args.mode, args.seed)):
         raise ValueError(
@@ -161,6 +170,13 @@ async def command(args: argparse.Namespace) -> None:
         raise ValueError("The export would overwrite the input configuration")
     if (saved or args.list) and not args.db.is_file():
         raise ValueError(f"Database does not exist: {args.db}")
+    if args.gui and (args.list or args.export_run or args.replay):
+        raise ValueError("--list, --export-run and --replay are terminal operations")
+
+
+async def command(args: argparse.Namespace) -> None:
+    validate_arguments(args)
+    saved = args.resume or args.replay or args.reset or args.export_run
     with database(args.db) as db:
         if args.list:
             for row in db.execute("SELECT id,tick,created_at FROM runs ORDER BY created_at,id"):
@@ -173,7 +189,7 @@ async def command(args: argparse.Namespace) -> None:
         else:
             config = Config.read(args.config, mode=args.mode, seed=args.seed, days=args.days)
             if config.mode == "llm":
-                config = _configure_new_llm_run(config)
+                config = configure_new_llm_run(config)
             run = Run.create(db, config)
         print(
             f"Run {run.id} | {run.config.mode} | seed {run.config.seed} | {args.db} | tick {run.tick}",
@@ -183,7 +199,7 @@ async def command(args: argparse.Namespace) -> None:
             digest = await verify_replay(run)
             print(f"Replay verified | SHA-256 {digest}")
         elif not args.export_run:
-            with _writer(args.db, run):
+            with writer(args.db, run):
                 await drive(run, args.days or run.config.days, args.verbosity)
                 print(f"Saved run {run.id} at tick {run.tick}.", flush=True)
         if args.export:
@@ -196,7 +212,13 @@ def main() -> None:
     args = parser().parse_args()
     logging.basicConfig(level=logging.WARNING)
     try:
-        asyncio.run(command(args))
+        if args.gui:
+            validate_arguments(args)
+            from .ui.app import launch
+
+            launch(args)
+        else:
+            asyncio.run(command(args))
     except KeyboardInterrupt:
         raise SystemExit("Stopped. Resume from the last committed tick.")
     except (ValueError, OSError, sqlite3.Error) as error:
