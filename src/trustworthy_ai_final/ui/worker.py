@@ -10,11 +10,20 @@ from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from typing import cast
 
 from ..analytics import export_csv, export_results
-from ..cli import configure_new_llm_run, new_run_config, open_simulation, writer
-from ..config import CONDITIONS, Config
+from ..cli import (
+    available_llm_providers,
+    configure_new_llm_run,
+    configured_llm_provider,
+    new_run_config,
+    open_simulation,
+    writer,
+)
+from ..config import CONDITIONS, LLM_PROVIDER_NAMES, Config, LLMProvider
 from ..persistence import Run, database
+from ..recap import export_recap
 from ..replay import reconstruct
 from ..simulation import Simulation
 from .snapshot import Atlas, Snapshot, capture
@@ -28,6 +37,7 @@ class Reply:
     message: str = ""
     snapshot: Snapshot | None = None
     runs: tuple[tuple[str, int, str], ...] = ()
+    providers: tuple[LLMProvider, ...] = ()
 
 
 class Worker:
@@ -122,24 +132,38 @@ class Worker:
                 return await self._activate(Run.load(db, args.resume))
             config = Run.load(db, args.reset).config if args.reset else new_run_config(args)
             self.initial_config = config
-            if args.reset or config.mode == "llm":
+            if config.mode == "llm":
+                selected = args.provider or configured_llm_provider(config.llm)
+                if selected is None:
+                    available = available_llm_providers()
+                    if len(available) != 1:
+                        return Reply("pick_initial_provider", providers=available)
+                    selected = available[0]
                 return Reply(
                     "confirm_initial",
-                    "Start a new "
-                    + config.mode.upper()
-                    + (" run with paid inference?" if config.mode == "llm" else " run from the saved seed?"),
+                    f"Start a new run with paid {LLM_PROVIDER_NAMES[selected]} inference?",
+                    providers=(selected,),
                 )
+            if args.reset:
+                return Reply("confirm_initial", "Start a new baseline run from the saved seed?")
             return await self._activate(Run.create(db, config))
+        if command == "new_form":
+            return Reply("new_form", providers=available_llm_providers())
         if command in ("new", "confirmed_initial"):
             config = self.initial_config or Config()
             condition = "configured"
+            provider = (value or args.provider) if command == "confirmed_initial" else None
             if command == "new":
-                mode, condition = value.split("/")
+                mode, _, options = value.partition("/")
+                condition, _, choice = options.partition("/")
+                provider = choice or None
                 if mode not in ("baseline", "llm") or condition not in CONDITIONS:
                     raise ValueError("Unknown experiment settings")
                 config = (self.run.config if self.run else config).model_copy(update={"mode": mode})
             if config.mode == "llm" and not (command == "confirmed_initial" and args.reset):
-                config = configure_new_llm_run(config)
+                if provider is not None and provider not in LLM_PROVIDER_NAMES:
+                    raise ValueError("Unknown LLM provider")
+                config = configure_new_llm_run(config, cast(LLMProvider | None, provider))
             return await self._activate(Run.create(db, config, condition=condition))
         if command == "list":
             return Reply(
@@ -177,15 +201,16 @@ class Worker:
                 past = Run.create(replay_db, run.config)
                 await reconstruct(run, past, tick)
                 return Reply("state", f"Recorded tick {tick}", capture(past, self.atlas, source=run))
-        if command in ("json", "csv"):
+        if command in ("json", "csv", "recap"):
+            suffix = "-recap.txt" if command == "recap" else f".{command}"
             path = (
                 args.export
                 if args.export and command == "json"
-                else Path("results") / f"{run.id}-t{run.tick}.{command}"
+                else Path("results") / f"{run.id}-t{run.tick}{suffix}"
             )
             if path.exists() and value != "replace":
                 return Reply("overwrite_" + command, f"Replace {path.name}?")
             with run.transaction():
-                (export_results if command == "json" else export_csv)(run, path)
+                {"json": export_results, "csv": export_csv, "recap": export_recap}[command](run, path)
             return Reply("notice", f"Exported {path}")
         raise ValueError(f"Unknown simulation command {command}")

@@ -60,6 +60,9 @@ def test_cli_uses_gemini_key_and_persists_provider_and_usage(
     )
     path = tmp_path / "gemini.sqlite3"
     args = parser().parse_args(["--mode", "llm", "--days", "1", "--db", str(path), "--config", str(config)])
+    with pytest.raises(ValueError, match="Multiple LLM keys.*--provider"):
+        asyncio.run(command(args))
+    args.provider = "gemini"
     asyncio.run(command(args))
     assert "LLM provider Gemini | model gemini-3.1-flash-lite" in capsys.readouterr().out
     with database(path) as db:
@@ -83,8 +86,9 @@ def test_cli_uses_anthropic_messages_and_resumes_saved_provider(
         assert request.headers["authorization"] == "Bearer fake-anthropic-key"
         assert request.headers["anthropic-version"] == "2026-10-21"
         body = json.loads(request.content)
-        assert body["model"] == "claude-haiku-5-5"
+        assert body["model"] == "claude-sonnet-5-5"
         assert body["max_tokens"] == 1200
+        assert body["output_config"]["effort"] == "medium"
         output = body["output_config"]["format"]
         assert output["type"] == "json_schema"
         schema = output["schema"]
@@ -128,7 +132,7 @@ def test_cli_uses_anthropic_messages_and_resumes_saved_provider(
     path = tmp_path / "claude.sqlite3"
     args = parser().parse_args([*selection, "--days", "1", "--db", str(path), "--config", str(config)])
     asyncio.run(command(args))
-    assert "LLM provider Claude | model claude-haiku-5-5" in capsys.readouterr().out
+    assert "LLM provider Claude | model claude-sonnet-5-5" in capsys.readouterr().out
     with database(path) as db:
         run_id = db.execute("SELECT id FROM runs").fetchone()[0]
     resume = parser().parse_args(["--resume", run_id, "--days", "2", "--db", str(path)])
@@ -139,7 +143,7 @@ def test_cli_uses_anthropic_messages_and_resumes_saved_provider(
         assert run.config.llm.provider == "anthropic" and run.tick == 2
         assert [r[0] for r in run.sql("SELECT status FROM decisions WHERE run=:run")] == ["ok"] * 4
         for row in run.sql("SELECT input_tokens,output_tokens,estimated_usd FROM usage WHERE run=:run"):
-            assert tuple(row) == pytest.approx((100, 20, 0.000020))
+            assert tuple(row) == pytest.approx((100, 20, 0.000400))
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     resume.days = 3
     with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):

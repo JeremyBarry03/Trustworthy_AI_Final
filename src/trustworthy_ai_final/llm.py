@@ -7,12 +7,13 @@ from json import JSONDecodeError
 from typing import Protocol
 
 import anthropic
+from anthropic.types import OutputConfigParam
 from openai import APIConnectionError, APIError, APIStatusError, AsyncOpenAI
 from openai.types.chat import ChatCompletion
 from openai.types.responses import Response
 
 from .actions import Plan
-from .config import LLMSettings
+from .config import CLAUDE_SONNET_MODEL, LLMSettings
 from .persistence import Run, encode
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
@@ -132,10 +133,13 @@ class AnthropicTransport:
         self.settings = settings
 
     async def complete(self, prompt: str) -> Completion:
+        output: OutputConfigParam = {"format": {"type": "json_schema", "schema": ANTHROPIC_PLAN_SCHEMA}}
+        if self.settings.model == CLAUDE_SONNET_MODEL:
+            output["effort"] = "medium"
         response = await self.client.messages.create(
             model=self.settings.model,
             messages=[{"role": "user", "content": prompt}],
-            output_config={"format": {"type": "json_schema", "schema": ANTHROPIC_PLAN_SCHEMA}},
+            output_config=output,
             max_tokens=self.settings.max_output_tokens,
         )
         text = ""

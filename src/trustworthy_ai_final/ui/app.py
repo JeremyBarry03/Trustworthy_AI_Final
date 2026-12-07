@@ -6,7 +6,7 @@ from queue import Empty
 
 import pygame as pg
 
-from ..config import CONDITIONS, LLM_PROVIDER_NAMES
+from ..config import CONDITIONS, LLM_PROVIDER_NAMES, LLMProvider
 from .agents_view import AgentsScreen
 from .analytics_view import AnalyticsScreen
 from .graph_model import Filters
@@ -70,6 +70,8 @@ class Desktop:
         self.question = ""
         self.confirmation = ("", "")
         self.new_mode = "baseline"
+        self.new_provider: LLMProvider | None = None
+        self.providers: tuple[LLMProvider, ...] = ()
         self.condition = "configured"
         self.runs: tuple[tuple[str, int, str], ...] = ()
         self.list_offset = 0
@@ -114,7 +116,13 @@ class Desktop:
             self.question = reply.message
             return
         if reply.kind == "confirm_initial":
-            self._confirm(reply.message, "confirmed_initial")
+            self._confirm(reply.message, "confirmed_initial", next(iter(reply.providers), ""))
+            return
+        if reply.kind in ("new_form", "pick_initial_provider"):
+            self.providers = reply.providers
+            self.new_provider = self.providers[0] if len(self.providers) == 1 else None
+            self.modal = "provider" if reply.kind == "pick_initial_provider" else "new"
+            self.status = "Choose an LLM provider" if self.modal == "provider" else "Configure a new run"
             return
         if reply.kind.startswith("overwrite_"):
             self._confirm(reply.message, reply.kind.removeprefix("overwrite_"), "replace")
@@ -296,7 +304,11 @@ class Desktop:
         shade = pg.Surface(c.s.get_size(), pg.SRCALPHA)
         shade.fill((8, 12, 15, 189))
         c.s.blit(shade, (0, 0))
-        height = {"menu": 300, "new": 345, "resume": 420, "confirm": 225, "error": 235}[self.modal]
+        height = {"menu": 345, "new": 345, "provider": 245, "resume": 420, "confirm": 225, "error": 235}[
+            self.modal
+        ]
+        if self.modal == "new" and self.new_mode == "llm":
+            height += 94
         r = pg.Rect(0, 0, 490, height)
         r.center = c.s.get_rect().center
         c.panel(r)
@@ -304,6 +316,7 @@ class Desktop:
         title = {
             "menu": "Simulation run",
             "new": "Create a simulation",
+            "provider": "Choose an LLM provider",
             "resume": "Saved checkpoints",
             "confirm": "Confirm operation",
             "error": "Operation interrupted",
@@ -314,30 +327,60 @@ class Desktop:
         if self.modal == "menu":
             for name, action in (
                 ("Save checkpoint", "save"),
+                ("Export Recap", "recap"),
                 ("Resume a saved run", "list"),
                 ("Start a new run", "new_form"),
             ):
-                enabled = not self.busy and (action != "save" or bool(self.view and not self.view.past))
+                enabled = not self.busy and (
+                    action not in ("save", "recap") or bool(self.view and not self.view.past)
+                )
                 c.button(pg.Rect(x, y, w, 42), name, action, enabled=enabled)
                 y += 53
-        elif self.modal == "new":
-            c.label("Decision policy", x, y)
-            y += 22
-            for j, mode in enumerate(("baseline", "llm")):
-                c.button(
-                    pg.Rect(x + j * 145, y, 135, 34), mode.upper(), "mode/" + mode, self.new_mode == mode
+        elif self.modal in ("new", "provider"):
+            initial = self.modal == "provider"
+            hosted = initial or self.new_mode == "llm"
+            if not initial:
+                c.label("Decision policy", x, y)
+                y += 22
+                for j, mode in enumerate(("baseline", "llm")):
+                    c.button(
+                        pg.Rect(x + j * 145, y, 135, 34), mode.upper(), "mode/" + mode, self.new_mode == mode
+                    )
+                y += 55
+            if hosted:
+                c.label("LLM provider", x, y)
+                for j, (provider, label) in enumerate(LLM_PROVIDER_NAMES.items()):
+                    c.button(
+                        pg.Rect(x + j * 145, y + 22, 135, 34),
+                        label,
+                        "provider/" + provider,
+                        self.new_provider == provider,
+                        enabled=provider in self.providers,
+                    )
+                hint = (
+                    "Add a supported API key in the environment or .env."
+                    if not self.providers
+                    else "Providers without a configured key are disabled."
                 )
-            y += 55
-            c.label("Environmental conditions", x, y)
-            y += 23
-            for j, (key, label) in enumerate(CONDITIONS.items()):
-                c.button(
-                    pg.Rect(x + j % 2 * 222, y + j // 2 * 39, 212, 32),
-                    label,
-                    "condition/" + key,
-                    self.condition == key,
-                )
-            c.button(pg.Rect(x, r.bottom - 53, w, 34), "Review new run", "review_new", primary=True)
+                c.text(hint, x, y + 61, 14, MUTED, width=w)
+                y += 94
+            if not initial:
+                c.label("Environmental conditions", x, y)
+                y += 23
+                for j, (key, label) in enumerate(CONDITIONS.items()):
+                    c.button(
+                        pg.Rect(x + j % 2 * 222, y + j // 2 * 39, 212, 32),
+                        label,
+                        "condition/" + key,
+                        self.condition == key,
+                    )
+            c.button(
+                pg.Rect(x, r.bottom - 53, w, 34),
+                "Review new run",
+                "review_new",
+                primary=True,
+                enabled=not hosted or bool(self.new_provider),
+            )
         elif self.modal == "resume":
             if not self.runs:
                 c.text("No saved runs in this database.", x, y, 16, MUTED)
@@ -373,22 +416,38 @@ class Desktop:
             self.pause()
             self.modal = "menu"
         elif key == "new_form":
-            self.modal = "new"
+            self.submit("new_form")
         elif key.startswith("mode/"):
             self.new_mode = key.split("/")[1]
+        elif key.startswith("provider/"):
+            choice = key.split("/")[1]
+            self.new_provider = next(
+                (provider for provider in self.providers if provider == choice), self.new_provider
+            )
         elif key.startswith("condition/"):
             self.condition = key.split("/")[1]
         elif key == "review_new":
-            note = " Hosted inference can incur charges." if self.new_mode == "llm" else ""
+            initial = self.modal == "provider"
+            hosted = initial or self.new_mode == "llm"
+            selected = self.new_provider if hosted else None
+            provider = LLM_PROVIDER_NAMES[selected] if selected else None
+            if hosted and selected is None:
+                return
+            if initial:
+                self._confirm(
+                    f"Start a new run with paid {provider} inference?", "confirmed_initial", selected or ""
+                )
+                return
+            note = " Hosted inference can incur charges." if hosted else ""
             condition = (
                 "Buryport food renewal at 25% from day one"
                 if self.condition == "drought"
                 else CONDITIONS[self.condition].lower()
             )
             self._confirm(
-                f"Create a new {self.new_mode.upper()} run with {condition}?{note}",
+                f"Create a new {provider or 'baseline'} run with {condition}?{note}",
                 "new",
-                self.new_mode + "/" + self.condition,
+                f"{self.new_mode}/{self.condition}/{selected or ''}",
             )
         elif key in ("list_prev", "list_next"):
             self.list_offset = min(
@@ -398,7 +457,7 @@ class Desktop:
             if not self.busy:
                 self.modal = ""
                 self.submit("resume", key.split("/")[1])
-        elif key in ("save", "list", "live", "csv", "json"):
+        elif key in ("save", "list", "live", "csv", "json", "recap"):
             self.pause()
             if not self.busy:
                 self.modal = ""

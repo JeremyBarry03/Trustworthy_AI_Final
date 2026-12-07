@@ -10,7 +10,8 @@ from threading import Event
 import pygame as pg
 import pytest
 
-from trustworthy_ai_final.actions import Communicate, Give, Plan, Simple
+from trustworthy_ai_final.actions import Communicate, Give, Plan, Simple, Trade
+from trustworthy_ai_final.actions import Reply as ProposalReply
 from trustworthy_ai_final.analytics import daily_history, export_csv
 from trustworthy_ai_final.baseline import Baseline, Decision
 from trustworthy_ai_final.cli import parser
@@ -19,6 +20,7 @@ from trustworthy_ai_final.config import Config
 from trustworthy_ai_final.llm import Completion, MeteredInference
 from trustworthy_ai_final.observation import Observation
 from trustworthy_ai_final.persistence import Run, database
+from trustworthy_ai_final.recap import export_recap
 from trustworthy_ai_final.replay import verify_replay
 from trustworthy_ai_final.simulation import Simulation
 from trustworthy_ai_final.ui.analytics_view import series
@@ -148,6 +150,11 @@ def test_worker_preserves_live_checkpoint_when_inspecting_history_and_replacing_
         assert send("json", "replace").kind == "notice"
         exported = json.loads(next((tmp_path / "results").glob("*.json")).read_text(encoding="utf-8"))
         assert exported["completed_ticks"] == 1
+        assert send("recap").kind == "notice"
+        recap = tmp_path / "results" / f"{first.run_id}-t1-recap.txt"
+        assert "Day 1 (in progress)" in recap.read_text(encoding="utf-8")
+        assert send("recap").kind == "overwrite_recap"
+        assert send("recap", "replace").kind == "notice"
         other = send("new", "baseline/abundance").snapshot
         assert other and first.run_id != other.run_id
         assert send("list").runs[0][0] == other.run_id
@@ -209,6 +216,74 @@ def test_hosted_tick_allows_navigation_pause_and_shutdown_with_durable_reservati
         assert not run.sql("SELECT 1 FROM events WHERE run=:run AND tick>0").fetchone()
 
 
+def test_desktop_picker_creates_runs_with_the_chosen_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for provider in ("GEMINI", "ANTHROPIC", "OPENAI"):
+        monkeypatch.delenv(f"{provider}_API_KEY", raising=False)
+    (tmp_path / ".env").write_text(
+        "GEMINI_API_KEY=test-gemini\nANTHROPIC_API_KEY=test-claude\n", encoding="utf-8"
+    )
+    (tmp_path / "setup.json").write_text(
+        '{"width":12,"height":8,"population_per_village":1,"llm":{"budget_usd":3}}', encoding="utf-8"
+    )
+    app = Desktop(
+        parser().parse_args(["--gui", "--mode", "llm", "--config", "setup.json", "--db", "test.sqlite3"])
+    )
+    pg.font.init()
+    surface = pg.Surface((1024, 740))
+
+    def hit_keys() -> set[str]:
+        app.draw(surface, (0, 0))
+        assert app.canvas
+        return {key for _, key in app.canvas.hits}
+
+    def receive() -> None:
+        app.receive(app.worker.replies.get(timeout=10))
+
+    app.worker.start()
+    try:
+        app.submit("initial")
+        receive()
+        assert app.modal == "provider" and app.view is None
+        keys = hit_keys()
+        assert {"provider/gemini", "provider/anthropic"} <= keys
+        assert not {"provider/openai", "review_new"} & keys
+        app.act("provider/gemini")
+        assert "review_new" in hit_keys()
+        app.act("review_new")
+        assert "Gemini" in app.question and app.view is None
+        app.act("confirm")
+        receive()
+        assert app.view and app.view.values["model"] == "gemini-3.1-flash-lite"
+        first_id = app.view.frame.run_id
+
+        app.act("menu")
+        app.act("new_form")
+        receive()
+        app.act("mode/llm")
+        app.act("provider/anthropic")
+        app.act("review_new")
+        assert "Claude" in app.question
+        app.act("confirm")
+        receive()
+        assert app.view and app.view.values["model"] == "claude-sonnet-5-5"
+        with database(tmp_path / "test.sqlite3") as db:
+            first = Run.load(db, first_id)
+            second = Run.load(db, app.view.frame.run_id)
+            assert first.config.llm.provider == "gemini"
+            assert second.config.llm.provider == "anthropic"
+            assert (second.config.llm.input_usd_per_million, second.config.llm.output_usd_per_million) == (
+                2.0,
+                10.0,
+            )
+            assert second.config.llm.budget_usd == 3
+    finally:
+        app.worker.close()
+        app.graph.close()
+
+
 def test_mouse_controls_inspect_world_graph_and_directory(run: Run) -> None:
     pg.font.init()
     app = Desktop(parser().parse_args(["--gui"]))
@@ -265,12 +340,44 @@ def test_mouse_controls_inspect_world_graph_and_directory(run: Run) -> None:
         draw()
         assert app.graph.plot.w > 1100
         control("tab/Analytics")
-        draw()
+        control("recap")
+        assert app.worker.commands.get_nowait() == ("recap", "")
     finally:
         app.graph.close()
 
 
-def test_day_control_stops_at_exact_tick_and_writer_lock_survives_second_window(tmp_path: Path) -> None:
+def test_recap_lists_committed_barter_and_messages_in_time_order(run: Run, tmp_path: Path) -> None:
+    class BarterAndChat:
+        async def decide(self, view: Observation) -> Decision:
+            if view.agent == 1:
+                actions = [
+                    Trade(target=3, offer="food", offer_qty=2, want="water", want_qty=1),
+                    Simple(kind="wait"),
+                    Communicate(kind="communicate", target=3, text="Thank you!"),
+                ]
+            elif view.agent == 3:
+                actions = [Simple(kind="wait"), ProposalReply(kind="accept_trade", proposal=5)]
+            else:
+                actions = [Simple(kind="wait")]
+            return Decision(Plan(actions=actions))
+
+    asyncio.run(Simulation(run, BarterAndChat()).advance(3))
+    # A row beyond the committed tick cannot appear in the recap.
+    run.event(4, "death", 1, cause="outside checkpoint")
+    path = tmp_path / "recap.txt"
+    export_recap(run, path)
+    recap = path.read_text(encoding="utf-8")
+    assert "4 residents settled." in recap
+    assert recap.index("Cross-village barter") < recap.index("Thank you!")
+    assert "2 food" in recap and "for 1 water" in recap
+    assert "outside checkpoint" not in recap
+
+
+def test_day_control_stops_at_exact_tick_and_writer_lock_survives_second_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "local-test-value")
     config = tmp_path / "clock.json"
     config.write_text(
         '{"width":12,"height":8,"population_per_village":1,"ticks_per_day":3,"decisions_per_day":1}',
@@ -303,7 +410,9 @@ def test_day_control_stops_at_exact_tick_and_writer_lock_survives_second_window(
         assert len(app.view.values["history"]) == 1
         app.act("menu")
         app.act("new_form")
+        app.receive(app.worker.replies.get(timeout=10))
         app.act("mode/llm")
+        app.act("provider/anthropic")
         app.act("review_new")
         assert app.modal == "confirm"
         app.act("close")

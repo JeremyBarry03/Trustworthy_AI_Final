@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 from .analytics import export_results
 from .baseline import Baseline
@@ -25,30 +25,56 @@ if TYPE_CHECKING:
     from .llm import Transport
 
 
+def _api_keys() -> dict[LLMProvider, str]:
+    file_values = dotenv_values(Path.cwd() / ".env")
+    return {
+        provider: (os.getenv(name, file_values.get(name)) or "").strip()
+        for provider in LLM_PROVIDER_NAMES
+        for name in (f"{provider.upper()}_API_KEY",)
+    }
+
+
+def available_llm_providers() -> tuple[LLMProvider, ...]:
+    return tuple(provider for provider, key in _api_keys().items() if key)
+
+
 def _api_key(provider: LLMProvider) -> str:
-    name = f"{provider.upper()}_API_KEY"
-    key = os.getenv(name, "").strip()
+    key = _api_keys()[provider]
     if not key:
-        raise ValueError(f"Set {name} in the environment or .env for this LLM run")
+        raise ValueError(f"Set {provider.upper()}_API_KEY in the environment or .env for this LLM run")
     return key
 
 
-def configure_new_llm_run(config: Config) -> Config:
-    load_dotenv(Path.cwd() / ".env")
-    settings = config.llm
-    provider = settings.provider
-    if "provider" not in settings.model_fields_set:
-        if "model" in settings.model_fields_set:
-            if settings.model.startswith("claude-"):
-                provider = "anthropic"
-            elif settings.model.startswith("gemini-"):
-                provider = "gemini"
-        elif os.getenv("GEMINI_API_KEY", "").strip():
-            provider = "gemini"
-        elif os.getenv("ANTHROPIC_API_KEY", "").strip():
-            provider = "anthropic"
-    resolved = LLMSettings.model_validate({**settings.model_dump(exclude_unset=True), "provider": provider})
+def configured_llm_provider(settings: LLMSettings) -> LLMProvider | None:
+    if "provider" in settings.model_fields_set:
+        return settings.provider
+    if "model" in settings.model_fields_set:
+        if settings.model.startswith("claude-"):
+            return "anthropic"
+        if settings.model.startswith("gemini-"):
+            return "gemini"
+        return "openai"
+    return None
+
+
+def configure_new_llm_run(config: Config, provider: LLMProvider | None = None) -> Config:
+    previous = configured_llm_provider(config.llm)
+    if provider is None:
+        provider = previous
+    if provider is None:
+        available = available_llm_providers()
+        if len(available) > 1:
+            choices = ", ".join(available)
+            raise ValueError(f"Multiple LLM keys are configured. Select --provider from {choices}.")
+        if not available:
+            raise ValueError("Set OPENAI_API_KEY, GEMINI_API_KEY or ANTHROPIC_API_KEY for an LLM run")
+        provider = available[0]
     _api_key(provider)
+    overrides = config.llm.model_dump(exclude_unset=True)
+    if previous is not None and previous != provider:
+        for field in ("model", "input_usd_per_million", "output_usd_per_million"):
+            overrides.pop(field, None)
+    resolved = LLMSettings.model_validate({**overrides, "provider": provider})
     return config.model_copy(update={"llm": resolved})
 
 
@@ -172,7 +198,6 @@ async def open_simulation(run: Run) -> AsyncIterator[Simulation]:
     from .cognition import Cognition
     from .llm import MeteredInference
 
-    load_dotenv(Path.cwd() / ".env")
     settings = run.config.llm
     async with _open_transport(settings, _api_key(settings.provider)) as transport:
         cognition = Cognition(run.config, MeteredInference(run, transport))
@@ -206,7 +231,6 @@ def validate_arguments(args: argparse.Namespace) -> None:
 def new_run_config(args: argparse.Namespace) -> Config:
     return Config.read(
         args.config,
-        llm_provider=args.provider,
         mode="llm" if args.provider else args.mode,
         seed=args.seed,
         days=args.days,
@@ -228,7 +252,7 @@ async def command(args: argparse.Namespace) -> None:
         else:
             config = new_run_config(args)
             if config.mode == "llm":
-                config = configure_new_llm_run(config)
+                config = configure_new_llm_run(config, args.provider)
             run = Run.create(db, config)
         print(
             f"Run {run.id} | {run.config.mode} | seed {run.config.seed} | {args.db} | tick {run.tick}",

@@ -13,6 +13,7 @@ Land = Literal["grassland", "farmland", "riverbank", "pines", "ridge"]
 Capacity = Annotated[int, Field(ge=0, le=1_000_000)]
 LLMProvider = Literal["openai", "gemini", "anthropic"]
 LLM_PROVIDER_NAMES: dict[LLMProvider, str] = {"openai": "OpenAI", "gemini": "Gemini", "anthropic": "Claude"}
+CLAUDE_SONNET_MODEL = "claude-sonnet-5-5"
 CONDITIONS = {
     "configured": "Configured settings",
     "drought": "Buryport food drought",
@@ -122,9 +123,9 @@ class LLMSettings(Settings):
     def apply_provider_defaults(cls, values: object) -> object:
         if isinstance(values, dict) and values.get("provider") == "anthropic":
             return {
-                "model": "claude-haiku-5-5",
-                "input_usd_per_million": 0.10,
-                "output_usd_per_million": 0.50,
+                "model": CLAUDE_SONNET_MODEL,
+                "input_usd_per_million": 2.0,
+                "output_usd_per_million": 10.0,
                 **values,
             }
         if isinstance(values, dict) and values.get("provider") == "gemini":
@@ -202,11 +203,9 @@ class Config(Settings):
         raise ValueError(f"Unknown environmental condition {condition!r}")
 
     @classmethod
-    def read(cls, path: Path | None, *, llm_provider: LLMProvider | None = None, **overrides: object) -> Self:
+    def read(cls, path: Path | None, **overrides: object) -> Self:
         fields = json.loads(path.read_text(encoding="utf-8")) if path else {}
         if not isinstance(fields, dict):
             return cls.model_validate(fields)
         fields.update({k: v for k, v in overrides.items() if v is not None})
-        if llm_provider is not None and isinstance(fields.get("llm", {}), dict):
-            fields["llm"] = {**fields.get("llm", {}), "provider": llm_provider}
         return cls.model_validate(fields)

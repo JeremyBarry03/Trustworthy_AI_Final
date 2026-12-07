@@ -146,6 +146,7 @@ class AnalyticsScreen:
         if self.group == "Networks":
             c.button(pg.Rect(x + 8, r.y, 152, 30), self.layer_filter + "  ›", "chart_layer")
         if not v.past:
+            c.button(pg.Rect(r.right - 308, r.y, 116, 30), "Export Recap", "recap")
             c.button(pg.Rect(r.right - 186, r.y, 90, 30), "Export CSV", "csv")
             c.button(pg.Rect(r.right - 90, r.y, 90, 30), "Export JSON", "json")
         w = (r.w - 12) // 2
