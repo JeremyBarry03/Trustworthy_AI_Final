@@ -43,7 +43,7 @@ uv sync --locked
 uv run python main.py --gui
 ```
 
-The desktop opens paused in World with 15 residents per village under the default configuration. Baseline runs offline. For hosted decisions, set a provider key as described below and use `uv run python main.py --gui --mode llm`. The toolbar shows the resolved provider, simulated clock, living population and estimated spend at the displayed checkpoint. A simulated day begins at 00:00 and spans the configured number of ticks.
+The desktop opens paused in World with 15 named residents per village under the default configuration. Names are assigned deterministically by resident ID. Existing saved runs retain their original names. Set `named_agents` to `false` in a new run's JSON configuration to use numbered resident names. Baseline runs offline. For hosted decisions, set a provider key as described below and use `uv run python main.py --gui --mode llm`. The toolbar shows the resolved provider, simulated clock, living population and estimated spend at the displayed checkpoint. A simulated day begins at 00:00 and spans the configured number of ticks.
 
 The [World atlas](docs/world.png) and [Network explorer](docs/networks.png) screenshots show the same baseline run at tick 48 with seed 42.
 
@@ -103,7 +103,7 @@ The package lives under `src/trustworthy_ai_final/`. Each day has 24 ticks by de
 
 * **Movement and survival.** A move takes one cardinal step along the longer axis toward the destination. Blocked steps fail and consume the tick. Movement costs terrain energy. Food and water reduce hunger and thirst. Severe deprivation damages health and a dead resident stops acting.
 * **Production.** Residents gather on their current tile. Food, water and timber renew up to local capacity. Stone and iron are finite by default. A basket improves food, water and timber extraction. A pick improves stone and iron extraction. A garden improves food harvest on its tile, and a shelter improves rest for any visitor.
-* **Exchange.** Gifts transfer immediately. A trade offer names both items, both quantities and the intended recipient. Only that recipient can accept or reject it. Both residents must be alive and within one step at settlement. Offers reserve no stock. Acceptance checks both inventories inside a SQLite savepoint. Failure rolls back both transfers, relationship changes and energy costs. Agreements record text and voluntary acceptance. Residents decide whether to follow through.
+* **Exchange.** Gifts transfer immediately. A trade offer names both items, both quantities and the intended recipient. Only that recipient can accept or reject it. Both residents must be alive and within the configured interaction range at settlement. New runs default to three cardinal steps. Older saved runs retain their original range of one. Offers reserve no stock. Acceptance checks both inventories inside a SQLite savepoint. Failure rolls back both transfers, relationship changes and energy costs. Agreements record text and voluntary acceptance. Residents decide whether to follow through.
 * **Checkpointing.** SQLite commits the clock, actions, inventories, personal memories, social consequences and any daily metrics in one transaction per tick. Durable decisions and inference reservations can precede the clock commit so a restart can reuse completed work and account for interrupted requests. Events and decisions are append-only. A process-level writer lock protects each active CLI run.
 
 ## Configure an experiment

@@ -63,7 +63,7 @@ def local_partner(run: Run, actor: sqlite3.Row, target: int) -> None:
     other = run.sql("SELECT x,y,health FROM agents WHERE run=:run AND id=:target", target=target).fetchone()
     if not other or not other["health"] or actor["id"] == target:
         raise Rejected("Partner must be a different living resident")
-    if abs(actor["x"] - other["x"]) + abs(actor["y"] - other["y"]) > 1:
+    if abs(actor["x"] - other["x"]) + abs(actor["y"] - other["y"]) > run.config.rules.interaction_range:
         raise Rejected("Partner is out of reach")
     middle = run.config.width // 2
     if not run.config.cross_village_access and (actor["x"] < middle) != (other["x"] < middle):

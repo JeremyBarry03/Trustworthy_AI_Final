@@ -45,6 +45,7 @@ class Shock(Settings):
 
 class Rules(Settings):
     vision: int = Field(2, ge=1, le=6)
+    interaction_range: int = Field(3, ge=1, le=6)
     gather_units: PositiveInt = 3
     tool_bonus: PositiveInt = 2
     action_energy: NonNegativeInt = 1

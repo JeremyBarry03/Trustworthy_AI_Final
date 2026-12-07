@@ -43,6 +43,16 @@ class Exchanges:
         return Decision(plan)
 
 
+def test_exhausted_plan_wait_is_identified(run: Run) -> None:
+    class OneAction:
+        async def decide(self, view: Observation) -> Decision:
+            return Decision(Plan(actions=[Simple(kind="rest")]))
+
+    asyncio.run(Simulation(run, OneAction()).advance(2))
+    view = View(capture(run, Atlas.read(run)))
+    assert view.residents[1]["action"]["wait_reason"] == "plan exhausted before next decision"
+
+
 def test_graph_views_use_committed_directed_edges_and_windowed_messages(run: Run) -> None:
     atlas = Atlas.read(run)
     initial = View(capture(run, atlas))
@@ -245,7 +255,7 @@ def test_mouse_controls_inspect_world_graph_and_directory(run: Run) -> None:
         app.event(pg.event.Event(pg.MOUSEBUTTONUP, button=1), moved)
         assert app.graph.model.positions[s] == app.graph.coordinates[s]
         control("search")
-        app.event(pg.event.Event(pg.TEXTINPUT, text="003"), (0, 0))
+        app.event(pg.event.Event(pg.TEXTINPUT, text=app.view.name(3)), (0, 0))
         app.event(pg.event.Event(pg.KEYDOWN, key=pg.K_RETURN), (0, 0))
         assert app.view.selected == 3
         control("expand")

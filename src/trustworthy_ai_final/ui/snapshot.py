@@ -110,6 +110,20 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
     ):
         by_id[r["actor"]]["action"] = {"kind": r["kind"], **json.loads(r["detail"])}
 
+    for decision in run.sql(
+        """SELECT agent,tick,status,plan FROM (
+        SELECT agent,tick,status,plan,row_number() OVER (PARTITION BY agent ORDER BY tick DESC) AS rn
+        FROM decisions WHERE run=:run AND tick<=:tick) WHERE rn=1""",
+        tick=tick,
+    ):
+        agent = by_id[decision["agent"]]
+        plan = json.loads(decision["plan"])
+        if agent.get("action", {}).get("kind") == "wait":
+            if decision["status"] != "ok":
+                agent["action"]["wait_reason"] = "decision failed: " + decision["status"]
+            elif tick - decision["tick"] >= len(plan["actions"]):
+                agent["action"]["wait_reason"] = "plan exhausted before next decision"
+
     def personal(table: str, columns: str, order: str, partition: str, limit: int) -> list[dict]:
         return rows(
             f"""SELECT {columns} FROM (SELECT *,row_number() OVER

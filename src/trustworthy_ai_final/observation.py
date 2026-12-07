@@ -134,15 +134,20 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
                 cell["resource"],
                 cfg,
             )
+    peer_bounds = {
+        **bounds,
+        "r": max(cfg.rules.vision, cfg.rules.interaction_range),
+        "reach": cfg.rules.interaction_range,
+    }
     neighbors = [
         Peer.model_validate(dict(peer))
         for peer in run.sql(
             f"""SELECT t.id,t.name,t.home,t.x,t.y,
-        abs(t.x-:x)+abs(t.y-:y)<=1 AS reachable,coalesce(r.trust,0) AS trust,coalesce(r.interactions,0) AS interactions
+        abs(t.x-:x)+abs(t.y-:y)<=:reach AS reachable,coalesce(r.trust,0) AS trust,coalesce(r.interactions,0) AS interactions
         FROM agents t LEFT JOIN relationships r ON r.run=t.run AND r.source=:agent AND r.target=t.id
         WHERE {near} AND t.id<>:agent AND t.health>0 ORDER BY reachable DESC,t.id""",
             agent=agent,
-            **bounds,
+            **peer_bounds,
         )
     ]
     offers = [

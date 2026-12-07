@@ -57,6 +57,7 @@ class Run:
             raise ValueError(f"Unknown simulation run {run_id!r}")
         fields = json.loads(row["config"])
         fields.setdefault("named_agents", False)
+        fields.setdefault("rules", {}).setdefault("interaction_range", 1)
         return cls(db, run_id, Config.model_validate(fields))
 
     @classmethod

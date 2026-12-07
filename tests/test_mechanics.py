@@ -77,6 +77,18 @@ def test_communication_gifting_and_voluntary_agreements(run: Run) -> None:
     assert edges[1] > edges[2]
 
 
+def test_interaction_range_includes_three_steps_and_rejects_four(run: Run) -> None:
+    from trustworthy_ai_final.observation import observe
+
+    with run.transaction():
+        run.sql("UPDATE agents SET x=4,y=4 WHERE run=:run AND id=1")
+        run.sql("UPDATE agents SET x=7,y=4 WHERE run=:run AND id=2")
+        assert any(peer.id == 2 and peer.reachable for peer in observe(run, 1, 1).neighbors)
+        assert execute(run, 1, 1, Give(target=2, item="food", quantity=1))
+        run.sql("UPDATE agents SET x=8 WHERE run=:run AND id=2")
+        assert not execute(run, 2, 1, Give(target=2, item="food", quantity=1))
+
+
 def test_dead_and_exhausted_agents_cannot_transfer_resources(run: Run) -> None:
     with run.transaction():
         run.sql("UPDATE agents SET energy=0,health=1,thirst=99 WHERE run=:run AND id=1")

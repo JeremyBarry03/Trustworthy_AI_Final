@@ -35,6 +35,8 @@ class View:
 
 def description(action: dict) -> str:
     kind = action.get("kind", "")
+    if kind == "wait" and action.get("wait_reason"):
+        return f"wait · {action['wait_reason']}"
     details = {k: v for k, v in action.items() if k not in ("kind", "origin", "intention", "partner")}
     if kind == "gather" and "quantity" in details:
         return f"gathered {details.get('quantity', '')} {details.get('resource', '')}".replace("  ", " ")
