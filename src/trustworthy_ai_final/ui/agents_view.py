@@ -185,6 +185,8 @@ class AgentsScreen:
         i = a["id"]
         if self.section == "Intentions":
             return [
+                *([f"Ambition · {a['ambition']}"] if a["ambition"] else []),
+                *([f"Shelter · {tuple(a['shelter'])}"] if "shelter" in a else []),
                 f"Short-term goal · {a['short_goal']}",
                 f"Long-term goal · {a['long_goal']}",
                 "Remaining plan",
@@ -197,7 +199,7 @@ class AgentsScreen:
             return [
                 f"T{r['tick']}   {r['kind'].title()}   ·   {r['content']}"
                 for r in v.values["memories"]
-                if r["agent"] == i
+                if r["agent"] == i and r["kind"] != "trade_price"
             ] or ["No recorded memories or reflections."]
         if self.section == "Knowledge":
             result = []
@@ -217,6 +219,19 @@ class AgentsScreen:
             ] or ["No recorded relationships."]
         records = v.values["messages" if self.section == "Messages" else "transfers"]
         lines = []
+        if self.section == "Exchange":
+            lines.append("Recent barter rates this resident observed")
+            prices = a.get("trade_prices", [])[:5]
+            for price in prices:
+                given, wanted = price["offered"], price["received"]
+                lines.append(
+                    f"T{price['tick']}   {given[0]} {given[1]} for {wanted[0]} {wanted[1]}"
+                    f"   ·   {price['from_village'].title()} / {price['to_village'].title()}"
+                )
+            if not prices:
+                lines.append("No completed barter observed.")
+            lines.append("Personal transfers")
+        before = len(lines)
         for row in records:
             if i in (row["sender"], row["recipient"]):
                 detail = (
@@ -228,7 +243,9 @@ class AgentsScreen:
                 lines.append(
                     f"T{row['tick']}   {v.name(row['sender'])} → {v.name(row['recipient'])}   ·   {detail}"
                 )
-        return lines or ["No matching records."]
+        if len(lines) == before:
+            lines.append("No matching records.")
+        return lines
 
     def action(self, key: str, v: View) -> None:
         self.typing = key == "search"

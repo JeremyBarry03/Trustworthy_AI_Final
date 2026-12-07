@@ -1,5 +1,7 @@
 """Terminal entry point for experiments, checkpoints and replay."""
 
+from __future__ import annotations
+
 import argparse
 import asyncio
 import logging
@@ -8,19 +10,23 @@ import sqlite3
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from dotenv import load_dotenv
 
 from .analytics import export_results
 from .baseline import Baseline
-from .config import Config, LLMProvider, LLMSettings
+from .config import LLM_PROVIDER_NAMES, Config, LLMProvider, LLMSettings
 from .persistence import Run, database
 from .replay import verify_replay
 from .simulation import Simulation
 
+if TYPE_CHECKING:
+    from .llm import Transport
+
 
 def _api_key(provider: LLMProvider) -> str:
-    name = "GEMINI_API_KEY" if provider == "gemini" else "OPENAI_API_KEY"
+    name = f"{provider.upper()}_API_KEY"
     key = os.getenv(name, "").strip()
     if not key:
         raise ValueError(f"Set {name} in the environment or .env for this LLM run")
@@ -33,9 +39,14 @@ def configure_new_llm_run(config: Config) -> Config:
     provider = settings.provider
     if "provider" not in settings.model_fields_set:
         if "model" in settings.model_fields_set:
-            provider = "gemini" if settings.model.startswith("gemini-") else "openai"
+            if settings.model.startswith("claude-"):
+                provider = "anthropic"
+            elif settings.model.startswith("gemini-"):
+                provider = "gemini"
         elif os.getenv("GEMINI_API_KEY", "").strip():
             provider = "gemini"
+        elif os.getenv("ANTHROPIC_API_KEY", "").strip():
+            provider = "anthropic"
     resolved = LLMSettings.model_validate({**settings.model_dump(exclude_unset=True), "provider": provider})
     _api_key(provider)
     return config.model_copy(update={"llm": resolved})
@@ -73,6 +84,7 @@ def parser() -> argparse.ArgumentParser:
     args.add_argument("--db", type=Path, default=Path("data/civilizations.sqlite3"))
     args.add_argument("--config", type=Path, help="JSON experiment settings")
     args.add_argument("--mode", choices=["baseline", "llm"])
+    args.add_argument("--provider", choices=LLM_PROVIDER_NAMES, help="hosted provider for a new LLM run")
     args.add_argument("--seed", type=int)
     args.add_argument("--days", type=int, help="target elapsed days since the start of the run")
     args.add_argument("--export", type=Path, metavar="RESULTS.json")
@@ -122,24 +134,25 @@ async def drive(run: Run, days: int, verbosity: str) -> None:
     async with open_simulation(run) as simulation:
         if run.config.mode == "llm":
             settings = run.config.llm
-            provider = "Gemini" if settings.provider == "gemini" else "OpenAI"
+            provider = LLM_PROVIDER_NAMES[settings.provider]
             print(f"LLM provider {provider} | model {settings.model}", flush=True)
         await simulation.advance(ticks, report)
+        if simulation.pause_reason:
+            print(f"Paused at tick {run.tick}. {simulation.pause_reason}", flush=True)
 
 
 @asynccontextmanager
-async def open_simulation(run: Run) -> AsyncIterator[Simulation]:
-    if run.config.mode == "baseline":
-        yield Simulation(run, Baseline(run.config))
-        return
+async def _open_transport(settings: LLMSettings, api_key: str) -> AsyncIterator[Transport]:
+    from anthropic import AsyncAnthropic
     from openai import AsyncOpenAI
 
-    from .cognition import Cognition
-    from .llm import GEMINI_BASE_URL, GeminiTransport, MeteredInference, OpenAITransport, Transport
+    from .llm import GEMINI_BASE_URL, AnthropicTransport, GeminiTransport, OpenAITransport
 
-    load_dotenv(Path.cwd() / ".env")
-    settings = run.config.llm
-    api_key = _api_key(settings.provider)
+    if settings.provider == "anthropic":
+        async with AsyncAnthropic(api_key=api_key, timeout=settings.timeout_seconds, max_retries=0) as client:
+            yield AnthropicTransport(client, settings)
+        return
+
     use_gemini = settings.provider == "gemini"
     async with AsyncOpenAI(
         api_key=api_key,
@@ -147,19 +160,35 @@ async def open_simulation(run: Run) -> AsyncIterator[Simulation]:
         timeout=settings.timeout_seconds,
         max_retries=0,
     ) as client:
-        transport: Transport = (
-            GeminiTransport(client, settings) if use_gemini else OpenAITransport(client, settings)
-        )
+        yield GeminiTransport(client, settings) if use_gemini else OpenAITransport(client, settings)
+
+
+@asynccontextmanager
+async def open_simulation(run: Run) -> AsyncIterator[Simulation]:
+    if run.config.mode == "baseline":
+        yield Simulation(run, Baseline(run.config))
+        return
+
+    from .cognition import Cognition
+    from .llm import MeteredInference
+
+    load_dotenv(Path.cwd() / ".env")
+    settings = run.config.llm
+    async with _open_transport(settings, _api_key(settings.provider)) as transport:
         cognition = Cognition(run.config, MeteredInference(run, transport))
-        yield Simulation(run, cognition)
+        yield Simulation(run, cognition, guard_inference=True)
 
 
 def validate_arguments(args: argparse.Namespace) -> None:
     saved = args.resume or args.replay or args.reset or args.export_run
-    if (saved or args.list) and any(x is not None for x in (args.config, args.mode, args.seed)):
+    if (saved or args.list) and any(
+        x is not None for x in (args.config, args.mode, args.seed, args.provider)
+    ):
         raise ValueError(
-            "Saved runs use their persisted configuration. Supply --config, --mode or --seed on a new run."
+            "Saved runs use their persisted configuration. Supply --config, --mode, --provider or --seed on a new run."
         )
+    if args.provider and args.mode == "baseline":
+        raise ValueError("--provider requires LLM mode")
     if args.days is not None and args.days < 1:
         raise ValueError("--days must be positive")
     if args.export_run and not args.export:
@@ -172,6 +201,16 @@ def validate_arguments(args: argparse.Namespace) -> None:
         raise ValueError(f"Database does not exist: {args.db}")
     if args.gui and (args.list or args.export_run or args.replay):
         raise ValueError("--list, --export-run and --replay are terminal operations")
+
+
+def new_run_config(args: argparse.Namespace) -> Config:
+    return Config.read(
+        args.config,
+        llm_provider=args.provider,
+        mode="llm" if args.provider else args.mode,
+        seed=args.seed,
+        days=args.days,
+    )
 
 
 async def command(args: argparse.Namespace) -> None:
@@ -187,7 +226,7 @@ async def command(args: argparse.Namespace) -> None:
             if args.reset:
                 run = Run.create(db, run.config)
         else:
-            config = Config.read(args.config, mode=args.mode, seed=args.seed, days=args.days)
+            config = new_run_config(args)
             if config.mode == "llm":
                 config = configure_new_llm_run(config)
             run = Run.create(db, config)

@@ -2,6 +2,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import anthropic
 import httpx2
 import pytest
 from openai import AsyncOpenAI
@@ -28,7 +29,8 @@ def test_cli_uses_gemini_key_and_persists_provider_and_usage(
         body = json.loads(request.content)
         assert body["model"] == "gemini-3.1-flash-lite"
         assert body["max_tokens"] == 1200
-        assert body["response_format"] == {"type": "json_object"}
+        schema = body["response_format"]["json_schema"]["schema"]
+        assert schema["$defs"]["Move"]["required"] == ["kind", "x", "y"]
         return httpx2.Response(
             200,
             json={
@@ -70,6 +72,78 @@ def test_cli_uses_gemini_key_and_persists_provider_and_usage(
     monkeypatch.delenv("GEMINI_API_KEY")
     with pytest.raises(ValueError, match="GEMINI_API_KEY"):
         asyncio.run(command(parser().parse_args(["--resume", run_id, "--days", "2", "--db", str(path)])))
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_cli_uses_anthropic_messages_and_resumes_saved_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], explicit: bool
+) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.url == "https://api.anthropic.com/v1/messages"
+        assert request.headers["authorization"] == "Bearer fake-anthropic-key"
+        assert request.headers["anthropic-version"] == "2026-10-21"
+        body = json.loads(request.content)
+        assert body["model"] == "claude-haiku-5-5"
+        assert body["max_tokens"] == 1200
+        output = body["output_config"]["format"]
+        assert output["type"] == "json_schema"
+        schema = output["schema"]
+        assert schema["additionalProperties"] is False
+        assert schema["$defs"]["InviteHousemate"]["required"] == ["kind", "target"]
+        return httpx2.Response(
+            200,
+            json={
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "model": body["model"],
+                "content": [{"type": "text", "text": '{"actions":[{"kind":"rest"}]}'}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 100, "output_tokens": 20},
+            },
+        )
+
+    sdk = anthropic.AsyncAnthropic
+
+    def mock_client(**options: object) -> anthropic.AsyncAnthropic:
+        assert options["max_retries"] == 0
+        http = httpx2.AsyncClient(transport=httpx2.MockTransport(respond))
+        return sdk(http_client=http, **options)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-key")
+    monkeypatch.setattr(anthropic, "AsyncAnthropic", mock_client)
+    selection = ["--mode", "llm"]
+    if explicit:
+        monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+        selection = ["--provider", "anthropic"]
+    config = tmp_path / "settings.json"
+    config.write_text(
+        '{"width":12,"height":8,"population_per_village":1,"ticks_per_day":1,"decisions_per_day":1}',
+        encoding="utf-8",
+    )
+    path = tmp_path / "claude.sqlite3"
+    args = parser().parse_args([*selection, "--days", "1", "--db", str(path), "--config", str(config)])
+    asyncio.run(command(args))
+    assert "LLM provider Claude | model claude-haiku-5-5" in capsys.readouterr().out
+    with database(path) as db:
+        run_id = db.execute("SELECT id FROM runs").fetchone()[0]
+    resume = parser().parse_args(["--resume", run_id, "--days", "2", "--db", str(path)])
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    asyncio.run(command(resume))
+    with database(path) as db:
+        run = Run.load(db, run_id)
+        assert run.config.llm.provider == "anthropic" and run.tick == 2
+        assert [r[0] for r in run.sql("SELECT status FROM decisions WHERE run=:run")] == ["ok"] * 4
+        for row in run.sql("SELECT input_tokens,output_tokens,estimated_usd FROM usage WHERE run=:run"):
+            assert tuple(row) == pytest.approx((100, 20, 0.000020))
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    resume.days = 3
+    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
+        asyncio.run(command(resume))
 
 
 class FakeModel:
@@ -175,3 +249,82 @@ def test_zero_budget_and_oversized_context_skip_transport(tmp_path: Path) -> Non
         assert asyncio.run(client.request(1, 1, "x" * 10001))[1] == "context_limit"
         assert asyncio.run(client.request(1, 1, "hello"))[1] == "budget_limit"
         assert fake.calls == 0
+
+
+def test_adaptive_planning_reassigns_a_slot_and_drinks_while_idle(tmp_path: Path) -> None:
+    class Model(FakeModel):
+        async def complete(self, prompt: str) -> Completion:
+            view = json.loads("{" + prompt.split("\n{", 1)[1])
+            if view["agent"] == 1 and view["tick"] == 1:
+                assert view["neighbors"][0]["available_goods"]["water"] == 3
+                return await super().complete(prompt)
+            if view["agent"] == 1:
+                assert "gather:" in view["recent_failure"]
+                return Completion('{"actions":[{"kind":"rest"}]}', 100, 10)
+            return Completion('{"actions":[{"kind":"wait"},{"kind":"wait"},{"kind":"wait"}]}', 100, 10)
+
+    cfg = Config(
+        mode="llm",
+        width=12,
+        height=8,
+        population_per_village=1,
+        ticks_per_day=4,
+        decisions_per_day=2,
+        household_economy=False,
+    )
+    model = Model('{"actions":[{"kind":"gather","resource":"iron"},{"kind":"rest"}]}')
+    with database(tmp_path / "adaptive.sqlite3") as db:
+        run = Run.create(db, cfg)
+        run.sql(
+            "UPDATE agents SET x=4,y=4,thirst=87 WHERE run=:run",
+        )
+        run.sql("DELETE FROM deposits WHERE run=:run AND x=4 AND y=4 AND resource='iron'")
+        engine = Simulation(run, Cognition(cfg, MeteredInference(run, model)))
+        asyncio.run(engine.advance(3))
+        assert run.sql("SELECT count(*) FROM decisions WHERE run=:run AND tick=2").fetchone()[0] == 0
+        assert run.sql("SELECT agent FROM decisions WHERE run=:run AND tick=3").fetchone()[0] == 1
+        assert (
+            run.sql("SELECT kind FROM events WHERE run=:run AND tick=2 AND actor=1").fetchone()[0]
+            == "consume"
+        )
+
+
+def test_daily_provider_cap_counts_retries_and_resets_next_day(tmp_path: Path) -> None:
+    class Timeout:
+        async def complete(self, prompt: str) -> Completion:
+            raise TimeoutError()
+
+    cfg = Config(mode="llm", population_per_village=1, ticks_per_day=2, decisions_per_day=1)
+    with database(tmp_path / "calls.sqlite3") as db:
+        run = Run.create(db, cfg)
+        inference = MeteredInference(run, Timeout())
+        assert asyncio.run(inference.request(1, 1, "hello"))[1] == "api_failure"
+        assert asyncio.run(inference.request(2, 2, "hello"))[1] == "daily_call_limit"
+        assert asyncio.run(inference.request(2, 3, "hello"))[1] == "api_failure"
+        assert run.sql("SELECT count(*) FROM usage WHERE run=:run").fetchone()[0] == 4
+
+
+def test_fenced_plan_validates_with_one_call(run: Run) -> None:
+    fake = FakeModel('```json\n{"actions":[{"kind":"rest"}]}\n```')
+    policy = Cognition(run.config, MeteredInference(run, fake))
+    result = asyncio.run(policy.decide(observe(run, 1, 1)))
+    assert result.status == "ok" and result.plan.actions[0].kind == "rest"
+    assert fake.calls == 1
+
+
+def test_validation_pause_limits_calls_and_replays(tmp_path: Path) -> None:
+    cfg = Config(mode="llm", width=12, height=8, population_per_village=5, llm=LLMSettings(max_concurrency=2))
+    fake = FakeModel('{"actions":[]}')
+    with database(tmp_path / "pause.sqlite3") as db:
+        run = Run.create(db, cfg)
+        policy = Cognition(cfg, MeteredInference(run, fake))
+        engine = Simulation(run, policy, guard_inference=True)
+        asyncio.run(engine.advance(5))
+        assert run.tick == 1 and "invalid response" in engine.pause_reason
+        assert fake.calls == 6
+        assert dict(run.sql("SELECT status,count(*) FROM decisions WHERE run=:run GROUP BY status")) == {
+            "invalid_response": 6,
+            "validation_paused": 4,
+        }
+        assert asyncio.run(verify_replay(run))
+        assert fake.calls == 6

@@ -5,10 +5,19 @@ from pathlib import Path
 
 import pytest
 
-from trustworthy_ai_final.actions import Communicate, Give, Plan, Simple
+from trustworthy_ai_final.actions import (
+    Communicate,
+    Give,
+    JoinMeeting,
+    LeaveMeeting,
+    OrganizeMeeting,
+    Plan,
+    Simple,
+    SpeakMeeting,
+)
 from trustworthy_ai_final.analytics import export_results
 from trustworthy_ai_final.baseline import Baseline, Decision
-from trustworthy_ai_final.config import Config
+from trustworthy_ai_final.config import Config, Rules
 from trustworthy_ai_final.mechanics import execute
 from trustworthy_ai_final.networks import Networks, network_metrics
 from trustworthy_ai_final.observation import Observation, learn, observe
@@ -34,7 +43,10 @@ def test_world_has_complementary_resource_totals_and_matched_cohorts(tmp_path: P
         for resource in ("food", "water"):
             assert totals["Buryport", resource] > totals["Greylock", resource]
         for resource in ("timber", "stone", "iron"):
-            assert totals["Greylock", resource] > totals["Buryport", resource]
+            assert totals["Greylock", resource] > totals.get(("Buryport", resource), 0)
+        assert ("Buryport", "iron") not in totals
+        assert totals["Buryport", "food"] > 5 * totals["Greylock", "food"]
+        assert len({row[0] for row in run.sql("SELECT ambition FROM agents WHERE run=:run")}) == 6
 
 
 def test_memories_information_and_geography_are_private(run: Run) -> None:
@@ -52,6 +64,28 @@ def test_memories_information_and_geography_are_private(run: Run) -> None:
     assert [m.tick for m in observe(run, 3, 38).memories] == [37]
 
 
+@pytest.mark.parametrize("access", [True, False])
+def test_shared_geography_matches_real_pass_and_crossing_state(tmp_path: Path, access: bool) -> None:
+    config = Config(width=12, height=8, population_per_village=1, cross_village_access=access)
+    with database(tmp_path / "geography.sqlite3") as db:
+        run = Run.create(db, config)
+        first, second = observe(run, 1, 1), observe(run, 2, 1)
+        assert first.shared_geography == second.shared_geography
+        geography = first.shared_geography
+        assert geography is not None
+        assert geography.meeting_place == (6, 4)
+        assert geography.cross_village_access is access
+        assert geography.villages == {
+            name: (x, y) for name, x, y in run.sql("SELECT name,x,y FROM villages WHERE run=:run")
+        }
+        assert tuple(run.sql("SELECT terrain,cost FROM tiles WHERE run=:run AND x=6 AND y=4").fetchone()) == (
+            "pass",
+            config.rules.movement_cost["pass"],
+        )
+        asyncio.run(Simulation(run, Baseline(config)).advance(2))
+        assert asyncio.run(verify_replay(run))
+
+
 def test_networks_reconstruct_from_valid_interactions_only(run: Run) -> None:
     with run.transaction():
         assert execute(run, 1, 1, Give(target=2, item="food", quantity=1))
@@ -66,6 +100,50 @@ def test_networks_reconstruct_from_valid_interactions_only(run: Run) -> None:
     metrics = network_metrics(graphs.information)
     assert metrics["cross_edges"] == 1
     assert set(metrics["pagerank"]) == {1, 2, 3, 4}
+
+
+def test_meeting_requires_voluntary_attendance_and_records_deliveries(run: Run) -> None:
+    with run.transaction():
+        assert execute(run, 1, 1, OrganizeMeeting(topic="Stories", duration=5))
+        meeting = run.sql("SELECT id FROM meetings WHERE run=:run").fetchone()[0]
+        view = observe(run, 2, 2)
+        assert view.meetings[0].id == meeting and not view.meetings[0].joined
+        assert not execute(run, 2, 2, SpeakMeeting(meeting=meeting, text="Hello"))
+        assert execute(run, 2, 2, JoinMeeting(meeting=meeting))
+        assert execute(run, 3, 1, SpeakMeeting(meeting=meeting, text="A story"))
+        assert run.sql("SELECT count(*) FROM meeting_messages WHERE run=:run").fetchone()[0] == 1
+        assert Networks.from_run(run).information[1][2]["weight"] == 1
+        assert any("A story" in memory.content for memory in observe(run, 2, 4).memories)
+        assert execute(run, 4, 2, LeaveMeeting(meeting=meeting))
+        assert not execute(run, 5, 1, SpeakMeeting(meeting=meeting, text="Anyone here?"))
+        assert not execute(run, 6, 2, JoinMeeting(meeting=meeting))
+
+
+def test_meeting_state_replays_from_recorded_decisions(tmp_path: Path) -> None:
+    class MeetingPolicy:
+        async def decide(self, view: Observation) -> Decision:
+            if view.agent == 1 and view.tick == 1:
+                return Decision(Plan(actions=[OrganizeMeeting(topic="News", duration=5)]))
+            if view.agent == 2 and view.tick == 2:
+                return Decision(Plan(actions=[JoinMeeting(meeting=view.meetings[0].id)]))
+            if view.agent == 1 and view.tick == 3:
+                return Decision(Plan(actions=[SpeakMeeting(meeting=view.meetings[0].id, text="Hello")]))
+            return Decision(Plan(actions=[Simple(kind="wait")]))
+
+    config = Config(
+        width=12,
+        height=8,
+        population_per_village=1,
+        ticks_per_day=4,
+        decisions_per_day=4,
+        rules=Rules(interaction_range=6),
+    )
+    with database(tmp_path / "meeting-replay.sqlite3") as db:
+        run = Run.create(db, config)
+        # The small generated world places both residents within meeting range.
+        asyncio.run(Simulation(run, MeetingPolicy()).advance(3))
+        assert run.sql("SELECT count(*) FROM meeting_messages WHERE run=:run").fetchone()[0] == 1
+        assert asyncio.run(verify_replay(run))
 
 
 def test_closed_crossing_blocks_movement_and_interaction(tmp_path: Path) -> None:

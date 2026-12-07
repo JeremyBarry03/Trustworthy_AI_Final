@@ -1,18 +1,56 @@
 """Bounded asynchronous inference with durable, run-wide cost reservations."""
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from json import JSONDecodeError
 from typing import Protocol
 
+import anthropic
 from openai import APIConnectionError, APIError, APIStatusError, AsyncOpenAI
 from openai.types.chat import ChatCompletion
 from openai.types.responses import Response
 
+from .actions import Plan
 from .config import LLMSettings
-from .persistence import Run
+from .persistence import Run, encode
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+logger = logging.getLogger(__name__)
+
+
+def _portable_schema(value: dict) -> dict:
+    """Keep a small JSON Schema shared by the hosted providers."""
+    schema: dict = {}
+    for key, item in value.items():
+        if key in (
+            "default",
+            "title",
+            "discriminator",
+            "minLength",
+            "maxLength",
+            "minimum",
+            "maximum",
+            "maxItems",
+        ):
+            continue
+        if key == "const":
+            schema["enum"] = [item]
+        elif key in ("oneOf", "anyOf"):
+            schema["anyOf"] = [_portable_schema(branch) for branch in item]
+        elif key in ("properties", "$defs"):
+            schema[key] = {name: _portable_schema(child) for name, child in item.items()}
+        elif key == "items":
+            schema[key] = _portable_schema(item)
+        else:
+            schema[key] = item
+    if "properties" in schema and "kind" in schema["properties"]:
+        schema["required"] = list(schema["properties"])
+    return schema
+
+
+PLAN_SCHEMA = _portable_schema(Plan.model_json_schema())
+ANTHROPIC_PLAN_SCHEMA = anthropic.transform_schema(PLAN_SCHEMA)
 
 
 @dataclass(frozen=True)
@@ -27,6 +65,8 @@ class Transport(Protocol):
 
 
 class OpenAITransport:
+    schema_bytes = len(encode(PLAN_SCHEMA).encode())
+
     def __init__(self, client: AsyncOpenAI, settings: LLMSettings):
         self.client = client
         self.settings = settings
@@ -35,7 +75,14 @@ class OpenAITransport:
         response = await self.client.responses.create(
             model=self.settings.model,
             input=prompt,
-            text={"format": {"type": "json_object"}},
+            text={
+                "format": {
+                    "type": "json_schema",
+                    "name": "resident_plan",
+                    "schema": PLAN_SCHEMA,
+                    "strict": False,
+                }
+            },
             max_output_tokens=self.settings.max_output_tokens,
             store=False,
         )
@@ -50,6 +97,8 @@ class OpenAITransport:
 
 
 class GeminiTransport:
+    schema_bytes = len(encode(PLAN_SCHEMA).encode())
+
     def __init__(self, client: AsyncOpenAI, settings: LLMSettings):
         self.client = client
         self.settings = settings
@@ -58,7 +107,10 @@ class GeminiTransport:
         response = await self.client.chat.completions.create(
             model=self.settings.model,
             messages=[{"role": "user", "content": prompt}],
-            response_format={"type": "json_object"},
+            response_format={
+                "type": "json_schema",
+                "json_schema": {"name": "resident_plan", "schema": PLAN_SCHEMA},
+            },
             max_tokens=self.settings.max_output_tokens,
         )
         if not isinstance(response, ChatCompletion):
@@ -70,6 +122,26 @@ class GeminiTransport:
             usage.prompt_tokens if usage else None,
             usage.completion_tokens if usage else None,
         )
+
+
+class AnthropicTransport:
+    schema_bytes = len(encode(ANTHROPIC_PLAN_SCHEMA).encode())
+
+    def __init__(self, client: anthropic.AsyncAnthropic, settings: LLMSettings):
+        self.client = client
+        self.settings = settings
+
+    async def complete(self, prompt: str) -> Completion:
+        response = await self.client.messages.create(
+            model=self.settings.model,
+            messages=[{"role": "user", "content": prompt}],
+            output_config={"format": {"type": "json_schema", "schema": ANTHROPIC_PLAN_SCHEMA}},
+            max_tokens=self.settings.max_output_tokens,
+        )
+        text = ""
+        if response.stop_reason == "end_turn":
+            text = "".join(block.text for block in response.content if block.type == "text")
+        return Completion(text, response.usage.input_tokens, response.usage.output_tokens)
 
 
 class MeteredInference:
@@ -89,7 +161,9 @@ class MeteredInference:
         if size > self.settings.max_input_bytes:
             return "", "context_limit"
         # A byte per input token is conservative for byte-pair tokenization; allow framing too.
-        ceiling = self.cost(size + 256, self.settings.max_output_tokens)
+        ceiling = self.cost(
+            size + 256 + getattr(self.transport, "schema_bytes", 0), self.settings.max_output_tokens
+        )
         async with self.slots:
             for attempt in range(self.settings.retries + 1):
                 params = {"agent": agent, "tick": tick, "attempt": attempt}
@@ -100,6 +174,16 @@ class MeteredInference:
                         **params,
                     ).fetchone():
                         return "", "interrupted_request"
+                    cfg = self.run.config
+                    if cfg.mode == "llm" and self.settings.adaptive_planning:
+                        start, end = cfg.day_window(tick)
+                        attempts = self.run.sql(
+                            "SELECT count(*) FROM usage WHERE run=:run AND tick BETWEEN :start AND :end",
+                            start=start,
+                            end=end,
+                        ).fetchone()[0]
+                        if attempts >= cfg.daily_decision_limit:
+                            return "", "daily_call_limit"
                     spend = self.run.sql(
                         "SELECT coalesce(sum(estimated_usd),0) FROM usage WHERE run=:run"
                     ).fetchone()[0]
@@ -114,9 +198,11 @@ class MeteredInference:
                 try:
                     async with asyncio.timeout(self.settings.timeout_seconds):
                         reply = await self.transport.complete(prompt)
-                except (TimeoutError, APIError, JSONDecodeError) as error:
-                    retryable = isinstance(error, (TimeoutError, APIConnectionError)) or (
-                        isinstance(error, APIStatusError)
+                except (TimeoutError, APIError, anthropic.APIError, JSONDecodeError) as error:
+                    retryable = isinstance(
+                        error, (TimeoutError, APIConnectionError, anthropic.APIConnectionError)
+                    ) or (
+                        isinstance(error, (APIStatusError, anthropic.APIStatusError))
                         and (error.status_code in (408, 409, 429) or error.status_code >= 500)
                     )
                     # Timeout or lost response can be billable. Keep the reservation in the ledger.
@@ -129,6 +215,9 @@ class MeteredInference:
                     if retryable and attempt < self.settings.retries:
                         await asyncio.sleep(min(2**attempt, 4))
                         continue
+                    logger.warning(
+                        "LLM request failed for resident %s at tick %s: %s", agent, tick, type(error).__name__
+                    )
                     return "", "api_failure"
                 metered = reply.input_tokens is not None and reply.output_tokens is not None
                 estimated = (

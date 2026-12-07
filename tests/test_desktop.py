@@ -157,15 +157,18 @@ def test_worker_preserves_live_checkpoint_when_inspecting_history_and_replacing_
         w.close()
 
 
+@pytest.mark.parametrize("provider", ["gemini", "anthropic"])
 def test_hosted_tick_allows_navigation_pause_and_shutdown_with_durable_reservation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("GEMINI_API_KEY", "local-test-value")
+    monkeypatch.setenv(f"{provider.upper()}_API_KEY", "local-test-value")
     path = tmp_path / "llm.sqlite3"
     cfg = tmp_path / "setup.json"
     cfg.write_text('{"population_per_village":1,"width":12,"height":8}', encoding="utf-8")
-    app = Desktop(parser().parse_args(["--gui", "--mode", "llm", "--db", str(path), "--config", str(cfg)]))
+    app = Desktop(
+        parser().parse_args(["--gui", "--provider", provider, "--db", str(path), "--config", str(cfg)])
+    )
     entered = Event()
 
     class DelayedProvider:
@@ -187,7 +190,7 @@ def test_hosted_tick_allows_navigation_pause_and_shutdown_with_durable_reservati
         assert app.modal == "confirm" and app.view is None
         app.act("confirm")
         app.receive(app.worker.replies.get(timeout=10))
-        assert app.view and app.view.values["provider"] == "gemini"
+        assert app.view and app.view.values["provider"] == provider
         app.act("play")
         app.pump()
         assert entered.wait(10)

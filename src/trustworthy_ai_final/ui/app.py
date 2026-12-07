@@ -6,7 +6,7 @@ from queue import Empty
 
 import pygame as pg
 
-from ..config import CONDITIONS
+from ..config import CONDITIONS, LLM_PROVIDER_NAMES
 from .agents_view import AgentsScreen
 from .analytics_view import AnalyticsScreen
 from .graph_model import Filters
@@ -146,6 +146,12 @@ class Desktop:
                 if self.args.export and self.exported != tag:
                     self.exported = tag
                     self.submit("json")
+            if reply.kind == "inference_paused":
+                self.pause()
+                self.status = reply.message
+                self.question = reply.message
+                self.modal = "error"
+                return
             failures = {k: n for k, n in self.view.values["decisions"].items() if k != "ok"}
             if failures:
                 self.status = "Decision outcomes · " + ", ".join(f"{s}: {n}" for s, n in failures.items())
@@ -204,7 +210,7 @@ class Desktop:
         self._transport(c, w)
         c.text(TITLES[tab], 20, 130, 30, TEXT, "serif")
         if v:
-            meta = f"{v.frame.atlas.width} × {v.frame.atlas.height} tiles     /     Seed {v.values['seed']}"
+            meta = f"{v.frame.atlas.width} × {v.frame.atlas.height} tiles   /   Seed {v.values['seed']}"
             c.text(meta, w - 20 - font(14, "mono").size(meta)[0], 145, 14, MUTED, "mono")
             body = pg.Rect(20, 180, w - 40, h - 223)
             self.screens[tab].draw(c, body, v)
@@ -250,7 +256,7 @@ class Desktop:
         v = self.view
         label = "Offline baseline"
         if v and v.values["mode"] == "llm":
-            label = "Gemini" if v.values["provider"] == "gemini" else "OpenAI"
+            label = LLM_PROVIDER_NAMES[v.values["provider"]]
         c.label("Decision policy", 21, 68)
         c.text(label, 20, 86, 16, GREEN if label == "Offline baseline" else BLUE, "bold")
         x = 173

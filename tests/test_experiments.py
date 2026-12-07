@@ -22,7 +22,9 @@ def test_sdk_adapter_reads_response_text_and_reported_usage() -> None:
         body = json.loads(request.content)
         assert request.url.path == "/v1/responses"
         assert body["model"] == "gpt-5-mini" and body["store"] is False
-        assert body["max_output_tokens"] == 1200 and body["text"]["format"]["type"] == "json_object"
+        assert body["max_output_tokens"] == 1200
+        assert body["text"]["format"]["type"] == "json_schema"
+        assert body["text"]["format"]["schema"]["required"] == ["actions"]
         return httpx2.Response(
             200,
             json={

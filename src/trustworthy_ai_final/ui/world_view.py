@@ -27,7 +27,15 @@ from .view import View, description, event_text
 
 EVENT_GROUPS = {
     "Exchange": {"give", "accept_trade", "offer_trade", "propose_trade", "reject_trade"},
-    "Messages": {"communicate", "propose_agreement", "accept_agreement"},
+    "Messages": {
+        "communicate",
+        "propose_agreement",
+        "accept_agreement",
+        "organize_meeting",
+        "join_meeting",
+        "speak_meeting",
+        "leave_meeting",
+    },
     "Harvest": {"gather", "consume", "craft", "build"},
     "Travel": {"move"},
     "Survival": {"rejected", "death", "environmental_shock"},
@@ -235,6 +243,17 @@ class WorldScreen:
             for village, x, y in a.centers:
                 pos = self._pixel(pg.Vector2(x + 0.5, y - 1.55))
                 self._tag(c, village, round(pos.x), round(pos.y) - 15, 16, VILLAGE[village])
+            if a.meeting_place:
+                mx, my = a.meeting_place
+                pos = self._pixel(pg.Vector2(mx + 0.5, my + 1.15))
+                self._tag(
+                    c,
+                    "Meeting place" if a.access else "Meeting place · crossing closed",
+                    round(pos.x),
+                    round(pos.y),
+                    13,
+                    GOLD,
+                )
             if self.mini:
                 mw = min(104, r.w // 7)
                 mh = max(18, min(80, round(mw * a.height / a.width)))

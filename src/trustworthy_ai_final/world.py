@@ -66,6 +66,16 @@ def terrain_at(x: int, y: int, cfg: Config, rng: random.Random) -> Terrain:
     return rng.choices(terrain, weights=[weights[t] for t in terrain])[0]
 
 
+AMBITIONS = (
+    "Earn the trust to lead a shared project",
+    "Become a skilled craftsperson",
+    "Build lasting friendships",
+    "Connect the villages through trade",
+    "Explore and share discoveries",
+    "Help neighbors through shortages",
+)
+
+
 def populate(run: "Run") -> None:
     cfg = run.config
     rng = random.Random(cfg.seed)
@@ -103,14 +113,17 @@ def populate(run: "Run") -> None:
         }
         for _ in range(cfg.population_per_village)
     ]
+    ambitions = [AMBITIONS[i % len(AMBITIONS)] for i in range(cfg.population_per_village)]
+    ambition_rng = random.Random(f"{cfg.seed}:ambitions")
     for group, (village, center) in enumerate(zip(VILLAGES, centers, strict=True)):
         rng.shuffle(cohort)
+        ambition_rng.shuffle(ambitions)
         for index, traits in enumerate(cohort):
             agent = group * cfg.population_per_village + index + 1
             x, y = center + rng.randint(-1, 1), route + rng.randint(-1, 1)
             run.sql(
-                """INSERT INTO agents(run,id,name,home,x,y,traits,short_goal,long_goal)
-                    VALUES(:run,:id,:name,:village,:x,:y,:traits,'Meet immediate needs','Learn how to sustain myself')""",
+                """INSERT INTO agents(run,id,name,home,x,y,traits,short_goal,long_goal,ambition)
+                    VALUES(:run,:id,:name,:village,:x,:y,:traits,'Meet immediate needs','Learn how to sustain myself',:ambition)""",
                 id=agent,
                 name=(
                     FIRST_NAMES[(agent - 1) % len(FIRST_NAMES)]
@@ -122,6 +135,7 @@ def populate(run: "Run") -> None:
                 x=x,
                 y=y,
                 traits=encode(traits),
+                ambition=ambitions[index] if cfg.societal_focus is None else None,
             )
             run.many(
                 "INSERT INTO inventory VALUES(:run,:agent,:item,:qty)",

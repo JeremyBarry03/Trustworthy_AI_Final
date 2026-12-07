@@ -201,13 +201,17 @@ def export_results(run: Run, path: Path) -> None:
     """Stream JSON arrays so long runs do not need to fit in memory."""
     path.parent.mkdir(parents=True, exist_ok=True)
     queries = {
-        "agents": "SELECT id,name,home,x,y,traits,health,hunger,thirst,energy,short_goal,long_goal FROM agents WHERE run=:run ORDER BY id",
+        "agents": "SELECT id,name,home,x,y,traits,health,hunger,thirst,energy,short_goal,long_goal,ambition,ticks_without_food,ticks_without_water FROM agents WHERE run=:run ORDER BY id",
         "inventory": "SELECT agent,item,quantity FROM inventory WHERE run=:run AND quantity>0 ORDER BY agent,item",
         "proposals": "SELECT id,tick,sender,recipient,kind,status,offer,offer_qty,want,want_qty,terms FROM proposals WHERE run=:run ORDER BY id",
         "transfers": "SELECT tick,sender,recipient,item,quantity,proposal FROM transfers WHERE run=:run ORDER BY tick,sender,recipient",
         "messages": "SELECT id,tick,sender,recipient,text FROM messages WHERE run=:run ORDER BY id",
+        "meetings": "SELECT id,organizer,topic,x,y,start_tick,end_tick FROM meetings WHERE run=:run ORDER BY start_tick,id",
+        "meeting_attendance": "SELECT meeting,agent,joined FROM meeting_attendance WHERE run=:run ORDER BY meeting,agent",
+        "meeting_messages": "SELECT meeting,tick,sender,recipient,text FROM meeting_messages WHERE run=:run ORDER BY tick,meeting,sender,recipient",
         "relationships": "SELECT source,target,trust,interactions,cooperation,last_tick FROM relationships WHERE run=:run ORDER BY source,target",
         "structures": "SELECT x,y,kind,builder,tick FROM structures WHERE run=:run ORDER BY x,y,kind",
+        "shelter_residents": "SELECT agent,x,y,invitee FROM shelter_residents WHERE run=:run ORDER BY agent",
         "daily_metrics": "SELECT tick,report FROM metrics WHERE run=:run ORDER BY tick",
         "village_history": "SELECT tick,report FROM village_history WHERE run=:run ORDER BY tick",
         "events": "SELECT tick,actor,target,kind,detail FROM events WHERE run=:run ORDER BY id",

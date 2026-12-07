@@ -32,7 +32,12 @@ class Consume(Intent):
 
 
 class Simple(Intent):
-    kind: Literal["rest", "wait"]
+    kind: Literal["rest", "wait", "claim_shelter", "leave_shelter", "tend_garden"]
+
+
+class InviteHousemate(Intent):
+    kind: Literal["invite_housemate"] = "invite_housemate"
+    target: Identifier
 
 
 class Communicate(Intent):
@@ -72,8 +77,44 @@ class Build(Intent):
     structure: Literal["shelter", "garden"]
 
 
+class OrganizeMeeting(Intent):
+    kind: Literal["organize_meeting"] = "organize_meeting"
+    topic: Text
+    duration: Annotated[int, Field(ge=2, le=24)]
+
+
+class JoinMeeting(Intent):
+    kind: Literal["join_meeting"] = "join_meeting"
+    meeting: Identifier
+
+
+class SpeakMeeting(Intent):
+    kind: Literal["speak_meeting"] = "speak_meeting"
+    meeting: Identifier
+    text: Text
+
+
+class LeaveMeeting(Intent):
+    kind: Literal["leave_meeting"] = "leave_meeting"
+    meeting: Identifier
+
+
 Action = Annotated[
-    Move | Gather | Consume | Simple | Communicate | Give | Trade | Reply | Craft | Build,
+    Move
+    | Gather
+    | Consume
+    | Simple
+    | Communicate
+    | Give
+    | Trade
+    | Reply
+    | Craft
+    | Build
+    | InviteHousemate
+    | OrganizeMeeting
+    | JoinMeeting
+    | SpeakMeeting
+    | LeaveMeeting,
     Field(discriminator="kind"),
 ]
 

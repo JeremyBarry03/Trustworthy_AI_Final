@@ -11,7 +11,8 @@ Natural = Literal["food", "water", "timber", "stone", "iron"]
 Item = Literal["food", "water", "timber", "stone", "iron", "pick", "basket"]
 Land = Literal["grassland", "farmland", "riverbank", "pines", "ridge"]
 Capacity = Annotated[int, Field(ge=0, le=1_000_000)]
-LLMProvider = Literal["openai", "gemini"]
+LLMProvider = Literal["openai", "gemini", "anthropic"]
+LLM_PROVIDER_NAMES: dict[LLMProvider, str] = {"openai": "OpenAI", "gemini": "Gemini", "anthropic": "Claude"}
 CONDITIONS = {
     "configured": "Configured settings",
     "drought": "Buryport food drought",
@@ -47,6 +48,7 @@ class Rules(Settings):
     vision: int = Field(2, ge=1, le=6)
     interaction_range: int = Field(3, ge=1, le=6)
     gather_units: PositiveInt = 3
+    buryport_river_water_bonus: NonNegativeInt = 3
     tool_bonus: PositiveInt = 2
     action_energy: NonNegativeInt = 1
     rest_energy: PositiveInt = 12
@@ -58,6 +60,8 @@ class Rules(Settings):
     drink_relief: PositiveInt = 48
     harm_threshold: int = Field(90, ge=1, le=100)
     deprivation_damage: PositiveInt = 4
+    deprivation_grace_days: PositiveInt = 7
+    health_recovery_per_tick: PositiveInt = 2
     renewal_per_day: Biome = Biome(food=8, water=12, timber=2, stone=0, iron=0)
     recipes: dict[Literal["pick", "basket"], dict[Natural, PositiveInt]] = {
         "pick": {"timber": 1, "iron": 2},
@@ -96,9 +100,12 @@ class Rules(Settings):
 class SocialRules(Settings):
     gift_trust: float = Field(0.1, ge=0, le=1)
     consent_trust: float = Field(0.05, ge=0, le=1)
+    conversation_trust: float = Field(0.02, ge=0, le=1)
 
 
 class LLMSettings(Settings):
+    adaptive_planning: bool = True
+    survival_fallback: bool = True
     provider: LLMProvider = "openai"
     model: str = Field("gpt-5-mini", min_length=1)
     max_concurrency: int = Field(4, ge=1, le=64)
@@ -113,6 +120,13 @@ class LLMSettings(Settings):
     @model_validator(mode="before")
     @classmethod
     def apply_provider_defaults(cls, values: object) -> object:
+        if isinstance(values, dict) and values.get("provider") == "anthropic":
+            return {
+                "model": "claude-haiku-5-5",
+                "input_usd_per_million": 0.10,
+                "output_usd_per_million": 0.50,
+                **values,
+            }
         if isinstance(values, dict) and values.get("provider") == "gemini":
             return {
                 "model": "gemini-3.1-flash-lite",
@@ -138,11 +152,15 @@ class Config(Settings):
     reflection_days: PositiveInt = 2
     communication: bool = True
     cross_village_access: bool = True
+    shared_geography: bool = True
+    household_economy: bool = True
+    # Boolean values identify historical checkpoints using the two former survival rules.
+    societal_focus: bool | None = Field(None, repr=False)
     starting_inventory: dict[Item, Capacity] = {"food": 3, "water": 3, "timber": 1}
     personality_mean: float = Field(0.5, ge=0, le=1)
     personality_sd: float = Field(0.2, ge=0, le=1)
-    buryport: Biome = Biome(food=24, water=32, timber=10, stone=4, iron=2)
-    greylock: Biome = Biome(food=7, water=14, timber=24, stone=20, iron=16)
+    buryport: Biome = Biome(food=32, water=40, timber=6, stone=1, iron=0)
+    greylock: Biome = Biome(food=4, water=6, timber=30, stone=24, iron=20)
     biome_renewal: dict[Village, Biome] = {}
     buryport_terrain: dict[Land, PositiveInt] = {"farmland": 5, "grassland": 4, "pines": 2, "ridge": 1}
     greylock_terrain: dict[Land, PositiveInt] = {"pines": 6, "ridge": 5, "riverbank": 2, "grassland": 1}
@@ -150,6 +168,15 @@ class Config(Settings):
     social: SocialRules = SocialRules()
     llm: LLMSettings = LLMSettings()
     shock: Shock | None = None
+
+    def day_window(self, tick: int) -> tuple[int, int]:
+        """Return the inclusive tick bounds for an action tick."""
+        start = ((tick - 1) // self.ticks_per_day) * self.ticks_per_day + 1
+        return start, start + self.ticks_per_day - 1
+
+    @property
+    def daily_decision_limit(self) -> int:
+        return 2 * self.population_per_village * self.decisions_per_day
 
     @model_validator(mode="after")
     def check_clock(self) -> Self:
@@ -175,9 +202,11 @@ class Config(Settings):
         raise ValueError(f"Unknown environmental condition {condition!r}")
 
     @classmethod
-    def read(cls, path: Path | None, **overrides: object) -> Self:
+    def read(cls, path: Path | None, *, llm_provider: LLMProvider | None = None, **overrides: object) -> Self:
         fields = json.loads(path.read_text(encoding="utf-8")) if path else {}
         if not isinstance(fields, dict):
             return cls.model_validate(fields)
         fields.update({k: v for k, v in overrides.items() if v is not None})
+        if llm_provider is not None and isinstance(fields.get("llm", {}), dict):
+            fields["llm"] = {**fields.get("llm", {}), "provider": llm_provider}
         return cls.model_validate(fields)

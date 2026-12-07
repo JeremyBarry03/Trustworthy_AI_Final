@@ -26,6 +26,7 @@ class Atlas:
     centers: tuple[tuple[str, int, int], ...]
     access: bool
     capacities: tuple[tuple[str, int], ...]
+    meeting_place: tuple[int, int] | None
 
     @classmethod
     def read(cls, run: Run) -> "Atlas":
@@ -47,7 +48,13 @@ class Atlas:
                     FROM tiles t JOIN deposits d USING(run,x,y) WHERE t.run=:run GROUP BY t.village""")
         )
         return cls(
-            run.config.width, run.config.height, tiles, centers, run.config.cross_village_access, capacities
+            run.config.width,
+            run.config.height,
+            tiles,
+            centers,
+            run.config.cross_village_access,
+            capacities,
+            (run.config.width // 2, run.config.height // 2) if run.config.shared_geography else None,
         )
 
 
@@ -92,20 +99,24 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
     def rows(query: str, **params: object) -> list[dict]:
         return [dict(r) for r in run.sql(query, **params)]
 
-    agents = rows("""SELECT id,name,home,x,y,health,hunger,thirst,energy,short_goal,long_goal,traits,plan
+    agents = rows("""SELECT id,name,home,x,y,health,hunger,thirst,energy,short_goal,long_goal,traits,plan,ambition,
+                     food_deficit,water_deficit
                      FROM agents WHERE run=:run ORDER BY id""")
     for agent in agents:
         for field in ("traits", "plan"):
             agent[field] = json.loads(agent[field])
         agent["inventory"] = {}
     by_id = {a["id"]: a for a in agents}
+    for home in rows("SELECT agent,x,y FROM shelter_residents WHERE run=:run"):
+        by_id[home["agent"]]["shelter"] = [home["x"], home["y"]]
     for resident, item, count in run.sql(
         "SELECT agent,item,quantity FROM inventory WHERE run=:run AND quantity>0"
     ):
         by_id[resident]["inventory"][item] = count
     for r in run.sql(
         """SELECT actor,kind,detail,tick FROM events WHERE run=:run AND tick=:tick
-                        AND actor IS NOT NULL ORDER BY id""",
+                        AND actor IS NOT NULL AND kind!='shared_shelter'
+                        AND (kind!='consume' OR coalesce(json_extract(detail,'$.automatic'),0)=0) ORDER BY id""",
         tick=tick,
     ):
         by_id[r["actor"]]["action"] = {"kind": r["kind"], **json.loads(r["detail"])}
@@ -133,14 +144,32 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
         )
 
     memories = personal(
-        "memories", "agent,tick,kind,content", "tick DESC,id DESC", "agent,kind='reflection'", 24
+        "memories",
+        "agent,tick,kind,content",
+        "tick DESC,id DESC",
+        "agent,kind='reflection'",
+        24,
     )
+    prices = rows("""SELECT agent,content FROM (
+        SELECT agent,content,tick,id,row_number() OVER (PARTITION BY agent ORDER BY tick DESC,id DESC) AS rn
+        FROM memories WHERE run=:run AND kind='trade_price') WHERE rn<=5 ORDER BY tick DESC,id DESC""")
+    for record in prices:
+        by_id[record["agent"]].setdefault("trade_prices", []).append(json.loads(record["content"]))
     knowledge = personal("knowledge", "agent,x,y,tick,observation", "tick DESC,x,y", "agent", 24)
     for record in knowledge:
         record["observation"] = json.loads(record["observation"])
     messages = personal(
         "messages", "id,tick,sender,recipient,text", "tick DESC,id DESC", "sender,recipient", 32
     )
+    group_messages = rows("""SELECT meeting,tick,sender,recipient,text FROM (
+        SELECT *,row_number() OVER (PARTITION BY sender,recipient ORDER BY tick DESC,meeting DESC) AS rn
+        FROM meeting_messages WHERE run=:run) WHERE rn<=32 ORDER BY tick DESC""")
+    for message in group_messages:
+        message["id"] = (
+            f"meeting/{message['meeting']}/{message['tick']}/{message['sender']}/{message['recipient']}"
+        )
+    messages.extend(group_messages)
+    messages.sort(key=lambda item: item["tick"], reverse=True)
     transfers = personal(
         "transfers",
         "tick,sender,recipient,item,quantity,proposal",
@@ -170,6 +199,15 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
         """SELECT id,tick,sender,recipient FROM messages WHERE run=:run AND tick>:start ORDER BY tick,id""",
         start=tick - run.config.ticks_per_day,
     )
+    for message in rows(
+        """SELECT meeting,tick,sender,recipient FROM meeting_messages
+            WHERE run=:run AND tick>:start ORDER BY tick""",
+        start=tick - run.config.ticks_per_day,
+    ):
+        message["id"] = (
+            f"meeting/{message['meeting']}/{message['tick']}/{message['sender']}/{message['recipient']}"
+        )
+        recent.append(message)
     cfg = run.config
     status = dict(
         run.sql(

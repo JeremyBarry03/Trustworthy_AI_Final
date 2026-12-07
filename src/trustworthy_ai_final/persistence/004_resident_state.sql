@@ -1,0 +1,3 @@
+ALTER TABLE agents ADD COLUMN ambition TEXT;
+ALTER TABLE agents ADD COLUMN ticks_without_food INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE agents ADD COLUMN ticks_without_water INTEGER NOT NULL DEFAULT 0;

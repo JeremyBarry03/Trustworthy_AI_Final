@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from .actions import Action
 from .economy import holdings
+from .households import SHARING_TRUST
 from .persistence import Run, encode
 from .world import available
 
@@ -31,6 +32,8 @@ class Peer(BaseModel):
     reachable: bool
     trust: float
     interactions: int
+    urgent_need: str | None = None
+    available_goods: dict[str, int] | None = None
 
 
 class Offer(BaseModel):
@@ -56,6 +59,24 @@ class Recollection(BaseModel):
     tile: TileView
 
 
+class SharedGeography(BaseModel):
+    villages: dict[str, tuple[int, int]]
+    meeting_place: tuple[int, int]
+    cross_village_access: bool
+    regional_goods: dict[str, list[str]] | None = None
+
+
+class MeetingView(BaseModel):
+    id: int
+    organizer: int
+    topic: str
+    x: int
+    y: int
+    end_tick: int
+    joined: bool
+    attendees: list[int]
+
+
 class Observation(BaseModel):
     tick: int
     agent: int
@@ -78,6 +99,15 @@ class Observation(BaseModel):
     memories: list[Episode]
     known: list[Recollection]
     reflect: bool
+    recent_failure: str | None = None
+    ambition: str | None = None
+    ticks_without_food: int | None = None
+    ticks_without_water: int | None = None
+    shared_geography: SharedGeography | None = None
+    meetings: list[MeetingView] = []
+    recent_trades: list[dict] = []
+    housing: dict | None = None
+    ration_deficit: dict[str, int] | None = None
 
 
 def retrieve(episodes: list[Episode], tick: int, query: str, limit: int, day: int) -> list[Episode]:
@@ -150,6 +180,34 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
             **peer_bounds,
         )
     ]
+    recent_failure = None
+    if cfg.mode == "llm":
+        visible = {peer.id: peer for peer in neighbors if peer.reachable}
+        for peer in visible.values():
+            peer.available_goods = {}
+        if visible:
+            for resident, hunger, thirst, item, quantity in run.sql(
+                f"""SELECT t.id,t.hunger,t.thirst,i.item,i.quantity FROM agents t
+                LEFT JOIN inventory i ON i.run=t.run AND i.agent=t.id AND i.quantity>0
+                WHERE {near} AND t.health>0""",
+                **peer_bounds,
+            ):
+                neighbor = visible.get(resident)
+                if neighbor is None:
+                    continue
+                if item and neighbor.available_goods is not None:
+                    neighbor.available_goods[item] = quantity
+                if max(hunger, thirst) >= min(cfg.rules.harm_threshold, 70):
+                    neighbor.urgent_need = "water" if thirst >= hunger else "food"
+        failure = run.sql(
+            """SELECT content FROM memories WHERE run=:run AND agent=:agent AND kind='failure'
+            AND tick >= coalesce((SELECT max(tick) FROM decisions WHERE run=:run AND agent=:agent AND tick<:now),0)
+            ORDER BY tick DESC,id DESC LIMIT 1""",
+            agent=agent,
+            now=tick,
+        ).fetchone()
+        if failure:
+            recent_failure = failure[0]
     offers = [
         Offer.model_validate(dict(offer))
         for offer in run.sql(
@@ -185,6 +243,52 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
     reflect = (tick - 1) % (cfg.reflection_days * cfg.ticks_per_day) == 0 or any(
         e.tick >= since and e.kind != "reflection" and e.importance >= 5 for e in episodes
     )
+    geography = None
+    if cfg.shared_geography:
+        centers = {
+            name: (vx, vy)
+            for name, vx, vy in run.sql("SELECT name,x,y FROM villages WHERE run=:run ORDER BY name")
+        }
+        geography = SharedGeography(
+            villages=centers,
+            meeting_place=(cfg.width // 2, cfg.height // 2),
+            cross_village_access=cfg.cross_village_access,
+            regional_goods={
+                "Buryport": [
+                    good
+                    for good, capacity in cfg.buryport.model_dump().items()
+                    if capacity > getattr(cfg.greylock, good)
+                ],
+                "Greylock": [
+                    good
+                    for good, capacity in cfg.greylock.model_dump().items()
+                    if capacity > getattr(cfg.buryport, good)
+                ],
+            }
+            if cfg.societal_focus is None
+            else None,
+        )
+    meetings = []
+    if cfg.communication:
+        for meeting in run.sql(
+            """SELECT id,organizer,topic,x,y,end_tick FROM meetings WHERE run=:run
+            AND start_tick<:tick AND end_tick>:tick AND abs(x-:x)+abs(y-:y)<=:reach
+            AND (:access OR (x<:mid)=(:x<:mid)) ORDER BY end_tick,id LIMIT 12""",
+            tick=tick,
+            x=x,
+            y=y,
+            reach=cfg.rules.interaction_range,
+            access=cfg.cross_village_access,
+            mid=cfg.width // 2,
+        ):
+            attendees = [
+                r[0]
+                for r in run.sql(
+                    "SELECT agent FROM meeting_attendance WHERE run=:run AND meeting=:meeting ORDER BY agent",
+                    meeting=meeting["id"],
+                )
+            ]
+            meetings.append(MeetingView(**dict(meeting), joined=agent in attendees, attendees=attendees))
     return Observation(
         tick=tick,
         agent=agent,
@@ -207,7 +311,72 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
         memories=retrieve(episodes, tick, query, cfg.memory_limit, cfg.ticks_per_day),
         known=known,
         reflect=reflect,
+        recent_failure=recent_failure,
+        recent_trades=[
+            json.loads(r[0])
+            for r in run.sql(
+                """SELECT content FROM memories
+                WHERE run=:run AND agent=:agent AND kind='trade_price' AND tick<:tick
+                ORDER BY tick DESC,id DESC LIMIT 5""",
+                agent=agent,
+                tick=tick,
+            )
+        ]
+        if cfg.household_economy
+        else [],
+        housing=_housing_view(run, agent, x, y, neighbors) if cfg.household_economy else None,
+        ration_deficit={"food": row["food_deficit"], "water": row["water_deficit"]}
+        if cfg.household_economy
+        else None,
+        ambition=row["ambition"],
+        ticks_without_food=row["ticks_without_food"]
+        if cfg.societal_focus is None and not cfg.household_economy
+        else None,
+        ticks_without_water=row["ticks_without_water"]
+        if cfg.societal_focus is None and not cfg.household_economy
+        else None,
+        shared_geography=geography,
+        meetings=meetings,
     )
+
+
+def _housing_view(run: Run, agent: int, x: int, y: int, neighbors: list[Peer]) -> dict:
+    home = run.sql(
+        "SELECT x,y FROM shelter_residents WHERE run=:run AND agent=:agent", agent=agent
+    ).fetchone()
+    occupants = [
+        r[0]
+        for r in run.sql(
+            "SELECT agent FROM shelter_residents WHERE run=:run AND x=:x AND y=:y ORDER BY agent", x=x, y=y
+        )
+    ]
+    invites = [
+        list(r)
+        for r in run.sql(
+            "SELECT x,y FROM shelter_residents WHERE run=:run AND invitee=:agent ORDER BY x,y LIMIT 4",
+            agent=agent,
+        )
+    ]
+    housing: dict = {
+        "home": list(home) if home else None,
+        "occupants_here": occupants,
+        "invitations": invites,
+    }
+    if occupants == [agent]:
+        trusts_host = {
+            row[0]
+            for row in run.sql(
+                "SELECT source FROM relationships WHERE run=:run AND target=:agent AND trust>=:trust",
+                agent=agent,
+                trust=SHARING_TRUST,
+            )
+        }
+        housing["eligible_guests"] = [
+            peer.id
+            for peer in neighbors
+            if peer.reachable and peer.trust >= SHARING_TRUST and peer.id in trusts_host
+        ][:4]
+    return housing
 
 
 def learn(run: Run, view: Observation) -> None:

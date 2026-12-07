@@ -88,11 +88,11 @@ class Baseline:
         for slot in range(self.cfg.plan_limit):
             here = tiles[x, y]
             action: Action
-            if thirst >= rules.drink_relief and stock.get("water", 0):
+            if not self.cfg.household_economy and thirst >= rules.drink_relief and stock.get("water", 0):
                 action = Consume(resource="water")
                 thirst -= rules.drink_relief
                 stock["water"] -= 1
-            elif hunger >= rules.meal_relief and stock.get("food", 0):
+            elif not self.cfg.household_economy and hunger >= rules.meal_relief and stock.get("food", 0):
                 action = Consume(resource="food")
                 hunger -= rules.meal_relief
                 stock["food"] -= 1
@@ -143,7 +143,10 @@ class Baseline:
                 x, y = action.x, action.y
                 energy -= tiles[x, y].cost
             elif isinstance(action, Gather):
-                gained = min(rules.gather_units, here.resources[action.resource])
+                limit = rules.gather_units
+                if action.resource == "water" and here.region == "Buryport" and here.terrain == "riverbank":
+                    limit += rules.buryport_river_water_bonus
+                gained = min(limit, here.resources[action.resource])
                 here.resources[action.resource] -= gained
                 stock[action.resource] = stock.get(action.resource, 0) + gained
                 energy -= rules.action_energy

@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
 from ..analytics import export_csv, export_results
-from ..cli import configure_new_llm_run, open_simulation, writer
+from ..cli import configure_new_llm_run, new_run_config, open_simulation, writer
 from ..config import CONDITIONS, Config
 from ..persistence import Run, database
 from ..replay import reconstruct
@@ -120,11 +120,7 @@ class Worker:
         if command == "initial":
             if args.resume:
                 return await self._activate(Run.load(db, args.resume))
-            config = (
-                Run.load(db, args.reset).config
-                if args.reset
-                else Config.read(args.config, mode=args.mode, seed=args.seed, days=args.days)
-            )
+            config = Run.load(db, args.reset).config if args.reset else new_run_config(args)
             self.initial_config = config
             if args.reset or config.mode == "llm":
                 return Reply(
@@ -164,7 +160,10 @@ class Worker:
             if not self.engine:
                 self.engine = await self.stack.enter_async_context(open_simulation(run))
             await self.engine.step()
-            return self._snapshot()
+            reply = self._snapshot()
+            if self.engine.pause_reason:
+                return Reply("inference_paused", self.engine.pause_reason, reply.snapshot)
+            return reply
         if command in ("save", "live"):
             return self._snapshot(f"Saved at tick {run.tick}" if command == "save" else "Live checkpoint")
         if command == "history":

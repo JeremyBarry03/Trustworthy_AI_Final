@@ -53,6 +53,15 @@ class Networks:
             edge["weight"] += 1
             edge["last_tick"] = r["tick"]
             edge["message_ids"].append(r["id"])
+        for r in run.sql("""SELECT meeting,tick,sender,recipient FROM meeting_messages
+                             WHERE run=:run ORDER BY tick,meeting,sender,recipient"""):
+            s, t = r["sender"], r["recipient"]
+            if not information.has_edge(s, t):
+                information.add_edge(s, t, weight=0, message_ids=[])
+            edge = information[s][t]
+            edge["weight"] += 1
+            edge["last_tick"] = max(edge.get("last_tick", 0), r["tick"])
+            edge["message_ids"].append(f"meeting/{r['meeting']}/{r['tick']}/{s}/{t}")
         return cls(social, economic, information)
 
 

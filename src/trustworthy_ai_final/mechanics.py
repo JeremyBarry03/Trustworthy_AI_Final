@@ -2,8 +2,23 @@
 
 import sqlite3
 
-from .actions import Action, Build, Consume, Craft, Gather, Move, Simple
+from .actions import (
+    Action,
+    Build,
+    Consume,
+    Craft,
+    Gather,
+    InviteHousemate,
+    JoinMeeting,
+    LeaveMeeting,
+    Move,
+    OrganizeMeeting,
+    Simple,
+    SpeakMeeting,
+)
 from .economy import Rejected, change_stock, holdings, interact, pay
+from .households import close_day, housing_action, tend_garden
+from .meetings import meeting_action
 from .persistence import Run, encode
 from .world import available
 
@@ -16,6 +31,18 @@ def _move(run: Run, actor: sqlite3.Row, action: Move) -> tuple[int, tuple[int, i
     dx, dy = action.x - actor["x"], action.y - actor["y"]
     if dx == dy == 0:
         raise Rejected("Already at destination")
+    middle, pass_y = cfg.width // 2, cfg.height // 2
+    if (
+        cfg.societal_focus is None
+        and cfg.cross_village_access
+        and (action.x < middle) != (actor["x"] < middle)
+    ):
+        if actor["y"] != pass_y:
+            dx, dy = 0, pass_y - actor["y"]
+        else:
+            dy = 0
+    if cfg.societal_focus is None and actor["x"] == middle and dx:
+        dy = 0
     horizontal = abs(dx) >= abs(dy)
     x = actor["x"] + ((dx > 0) - (dx < 0) if horizontal else 0)
     y = actor["y"] + ((dy > 0) - (dy < 0) if not horizontal else 0)
@@ -31,7 +58,7 @@ def _move(run: Run, actor: sqlite3.Row, action: Move) -> tuple[int, tuple[int, i
 def _gather(run: Run, tick: int, actor: sqlite3.Row, action: Gather) -> int:
     location = {"x": actor["x"], "y": actor["y"], "resource": action.resource}
     deposit = run.sql(
-        """SELECT d.*,t.village FROM deposits d JOIN tiles t USING(run,x,y)
+        """SELECT d.*,t.village,t.terrain FROM deposits d JOIN tiles t USING(run,x,y)
                       WHERE run=:run AND x=:x AND y=:y AND resource=:resource""",
         **location,
     ).fetchone()
@@ -52,6 +79,8 @@ def _gather(run: Run, tick: int, actor: sqlite3.Row, action: Gather) -> int:
     rules = run.config.rules
     tool = "pick" if action.resource in ("iron", "stone") else "basket"
     limit = rules.gather_units + rules.tool_bonus * bool(holdings(run, actor["id"]).get(tool))
+    if action.resource == "water" and deposit["village"] == "Buryport" and deposit["terrain"] == "riverbank":
+        limit += rules.buryport_river_water_bonus
     if action.resource == "food" and _structure_exists(run, actor, "garden"):
         limit += rules.garden_bonus
     quantity = min(stock, limit)
@@ -98,16 +127,19 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
             details["quantity"] = _gather(run, tick, actor, action)
         elif isinstance(action, Consume):
             change_stock(run, agent, action.resource, -1)
+            reset = -1 if run.config.societal_focus is None else 0
             if action.resource == "food":
                 run.sql(
-                    "UPDATE agents SET hunger=max(0,hunger-:relief) WHERE run=:run AND id=:id",
+                    "UPDATE agents SET hunger=max(0,hunger-:relief),ticks_without_food=:reset WHERE run=:run AND id=:id",
                     relief=rules.meal_relief,
+                    reset=reset,
                     id=agent,
                 )
             else:
                 run.sql(
-                    "UPDATE agents SET thirst=max(0,thirst-:relief) WHERE run=:run AND id=:id",
+                    "UPDATE agents SET thirst=max(0,thirst-:relief),ticks_without_water=:reset WHERE run=:run AND id=:id",
                     relief=rules.drink_relief,
+                    reset=reset,
                     id=agent,
                 )
             cost = 0
@@ -120,6 +152,21 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
                     gain=gain,
                     id=agent,
                 )
+            elif action.kind in ("claim_shelter", "leave_shelter"):
+                housing_action(run, actor, action.kind)
+            elif action.kind == "tend_garden":
+                tend_garden(run, actor, tick)
+                cost = rules.action_energy
+        elif isinstance(action, InviteHousemate):
+            housing_action(run, actor, action.kind, action)
+            target = action.target
+            run.remember(
+                tick,
+                target,
+                action.kind,
+                f"Resident {agent} invited you to share shelter at ({actor['x']}, {actor['y']}).",
+                5,
+            )
         elif isinstance(action, Craft):
             ingredients = rules.recipes.get(action.product)
             if not ingredients:
@@ -148,6 +195,8 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
                 agent=agent,
                 tick=tick,
             )
+        elif isinstance(action, (OrganizeMeeting, JoinMeeting, SpeakMeeting, LeaveMeeting)):
+            details.update(meeting_action(run, tick, actor, action))
         else:
             target = interact(run, tick, actor, action)
         if cost > actor["energy"]:
@@ -170,26 +219,57 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
 
 
 def metabolize(run: Run, tick: int) -> None:
-    rules = run.config.rules
+    cfg = run.config
+    rules = cfg.rules
     run.sql(
         """UPDATE agents SET hunger=min(100,hunger+:hunger),thirst=min(100,thirst+:thirst)
                WHERE run=:run AND health>0""",
         hunger=rules.hunger_per_tick,
         thirst=rules.thirst_per_tick,
     )
+    if cfg.household_economy:
+        if tick % cfg.ticks_per_day == 0:
+            for agent in close_day(run, tick):
+                _record_death(run, tick, agent)
+        return
+    if cfg.societal_focus is None:
+        grace = rules.deprivation_grace_days * cfg.ticks_per_day
+        # Consumption resets a counter before metabolism, so the consuming tick counts as zero.
+        run.sql(
+            """UPDATE agents SET ticks_without_food=min(:grace,ticks_without_food+1),
+                   ticks_without_water=min(:grace,ticks_without_water+1)
+               WHERE run=:run AND health>0""",
+            grace=grace + 1,
+        )
+        run.sql(
+            """UPDATE agents SET health=min(100,health+:recovery)
+               WHERE run=:run AND health BETWEEN 1 AND 99 AND hunger<:threshold AND thirst<:threshold""",
+            recovery=rules.health_recovery_per_tick,
+            threshold=max(1, rules.harm_threshold // 2),
+        )
+        deprivation = """((hunger>=:threshold AND ticks_without_food>:grace)
+                         OR (thirst>=:threshold AND ticks_without_water>:grace))"""
+    else:
+        grace = 0
+        deprivation = "(hunger>=:threshold OR thirst>=:threshold)"
     changed = run.sql(
-        """UPDATE agents SET health=max(0,health-:damage) WHERE run=:run AND health>0
-            AND (hunger>=:threshold OR thirst>=:threshold) RETURNING id,health""",
-        damage=rules.deprivation_damage,
+        f"""UPDATE agents SET health=max(0,health-:damage) WHERE run=:run AND health>0
+            AND {deprivation} RETURNING id,health""",
+        grace=grace,
+        damage=0 if run.config.societal_focus else rules.deprivation_damage,
         threshold=rules.harm_threshold,
     ).fetchall()
     for row in changed:
         if row["health"] == 0:
-            agent = row["id"]
-            run.event(tick, "death", agent, cause="deprivation")
-            run.sql("UPDATE agents SET plan='[]' WHERE run=:run AND id=:id", id=agent)
-            run.sql(
-                """UPDATE proposals SET status='expired' WHERE run=:run AND status='open'
-                    AND (sender=:id OR recipient=:id)""",
-                id=agent,
-            )
+            _record_death(run, tick, row["id"])
+
+
+def _record_death(run: Run, tick: int, agent: int) -> None:
+    run.event(tick, "death", agent, cause="deprivation")
+    run.sql("UPDATE agents SET plan='[]' WHERE run=:run AND id=:id", id=agent)
+    run.sql("DELETE FROM shelter_residents WHERE run=:run AND agent=:id", id=agent)
+    run.sql(
+        """UPDATE proposals SET status='expired' WHERE run=:run AND status='open'
+            AND (sender=:id OR recipient=:id)""",
+        id=agent,
+    )

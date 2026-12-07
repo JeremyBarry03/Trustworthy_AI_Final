@@ -5,7 +5,7 @@ from collections.abc import Mapping
 
 from .actions import Communicate, Give, Reply, Trade
 from .config import Natural
-from .persistence import Run
+from .persistence import Run, encode
 
 
 class Rejected(ValueError):
@@ -118,6 +118,8 @@ def interact(run: Run, tick: int, actor: sqlite3.Row, action: Communicate | Give
             target=target,
             text=action.text,
         )
+        if action.kind == "communicate" and run.config.social.conversation_trust:
+            relate(run, tick, target, agent, run.config.social.conversation_trust)
         if action.kind == "propose_agreement":
             run.sql(
                 """INSERT INTO proposals(run,id,tick,sender,recipient,kind,status,terms)
@@ -151,6 +153,8 @@ def resolve_reply(run: Run, tick: int, actor: sqlite3.Row, action: Reply) -> int
     if action.kind == "accept_trade":
         transfer(run, tick, sender, agent, offer["offer"], offer["offer_qty"], action.proposal)
         transfer(run, tick, agent, sender, offer["want"], offer["want_qty"], action.proposal)
+        if run.config.household_economy:
+            _remember_trade_price(run, tick, sender, actor, offer)
     run.sql(
         "UPDATE proposals SET status=:status WHERE run=:run AND id=:id", status=status, id=action.proposal
     )
@@ -159,3 +163,35 @@ def resolve_reply(run: Run, tick: int, actor: sqlite3.Row, action: Reply) -> int
         relate(run, tick, source, target, run.config.social.consent_trust * cooperative, cooperative)
     run.remember(tick, sender, action.kind, f"Resident {agent} {status} proposal {action.proposal}", 5)
     return sender
+
+
+def _remember_trade_price(run: Run, tick: int, sender: int, actor: sqlite3.Row, offer: sqlite3.Row) -> None:
+    cfg = run.config
+    sx, sy, source_home = run.sql(
+        "SELECT x,y,home FROM agents WHERE run=:run AND id=:id", id=sender
+    ).fetchone()
+    price = encode(
+        {
+            "tick": tick,
+            "offered": [offer["offer_qty"], offer["offer"]],
+            "received": [offer["want_qty"], offer["want"]],
+            "from_village": source_home,
+            "to_village": actor["home"],
+        }
+    )
+    witnesses = run.sql(
+        """SELECT id FROM agents WHERE run=:run AND health>0 AND
+        (id IN (:sender,:recipient) OR (abs(x-:sx)+abs(y-:sy)<=:vision
+        AND abs(x-:x)+abs(y-:y)<=:vision AND (:access OR (x<:mid)=(:x<:mid)))) ORDER BY id""",
+        sender=sender,
+        recipient=actor["id"],
+        sx=sx,
+        sy=sy,
+        x=actor["x"],
+        y=actor["y"],
+        vision=cfg.rules.vision,
+        access=cfg.cross_village_access,
+        mid=cfg.width // 2,
+    )
+    for witness in witnesses:
+        run.remember(tick, witness[0], "trade_price", price, 4)

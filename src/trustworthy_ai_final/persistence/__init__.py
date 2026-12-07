@@ -25,7 +25,13 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        migrations = ("001_initial.sql", "002_village_history.sql")
+        migrations = (
+            "001_initial.sql",
+            "002_village_history.sql",
+            "003_meetings.sql",
+            "004_resident_state.sql",
+            "005_households.sql",
+        )
         if version > len(migrations):
             raise ValueError(f"Unsupported SQLite schema version {version}")
         for number, filename in enumerate(migrations[version:], start=version + 1):
@@ -57,7 +63,15 @@ class Run:
             raise ValueError(f"Unknown simulation run {run_id!r}")
         fields = json.loads(row["config"])
         fields.setdefault("named_agents", False)
+        fields.setdefault("shared_geography", False)
+        fields.setdefault("household_economy", False)
+        fields.setdefault("societal_focus", False)
         fields.setdefault("rules", {}).setdefault("interaction_range", 1)
+        fields["rules"].setdefault("buryport_river_water_bonus", 0)
+        fields.setdefault("social", {}).setdefault("conversation_trust", 0)
+        llm = fields.setdefault("llm", {})
+        llm.setdefault("adaptive_planning", False)
+        llm.setdefault("survival_fallback", False)
         return cls(db, run_id, Config.model_validate(fields))
 
     @classmethod
