@@ -356,7 +356,10 @@ def test_recap_lists_committed_barter_and_messages_in_time_order(run: Run, tmp_p
                     Communicate(kind="communicate", target=3, text="Thank you!"),
                 ]
             elif view.agent == 3:
-                actions = [Simple(kind="wait"), ProposalReply(kind="accept_trade", proposal=5)]
+                actions = [
+                    Simple(kind="wait"),
+                    ProposalReply(kind="accept_trade", proposal=run.interaction_id(1, 1)),
+                ]
             else:
                 actions = [Simple(kind="wait")]
             return Decision(Plan(actions=actions))

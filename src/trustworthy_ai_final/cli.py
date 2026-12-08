@@ -106,6 +106,11 @@ def parser() -> argparse.ArgumentParser:
     selection.add_argument(
         "--export-run", metavar="RUN_ID", help="export a completed checkpoint without advancing"
     )
+    selection.add_argument(
+        "--remove-budget-limit",
+        metavar="RUN_ID",
+        help="remove a saved LLM run's spending limit without advancing",
+    )
     selection.add_argument("--list", action="store_true", help="list saved runs")
     args.add_argument("--db", type=Path, default=Path("data/civilizations.sqlite3"))
     args.add_argument("--config", type=Path, help="JSON experiment settings")
@@ -205,7 +210,7 @@ async def open_simulation(run: Run) -> AsyncIterator[Simulation]:
 
 
 def validate_arguments(args: argparse.Namespace) -> None:
-    saved = args.resume or args.replay or args.reset or args.export_run
+    saved = args.resume or args.replay or args.reset or args.export_run or args.remove_budget_limit
     if (saved or args.list) and any(
         x is not None for x in (args.config, args.mode, args.seed, args.provider)
     ):
@@ -218,14 +223,16 @@ def validate_arguments(args: argparse.Namespace) -> None:
         raise ValueError("--days must be positive")
     if args.export_run and not args.export:
         raise ValueError("--export-run requires --export RESULTS.json")
+    if args.remove_budget_limit and (args.days is not None or args.export):
+        raise ValueError("--remove-budget-limit only updates the saved budget setting")
     if args.export and (args.export.suffix.lower() != ".json" or args.export.resolve() == args.db.resolve()):
         raise ValueError("--export requires a JSON output path distinct from the database")
     if args.export and args.config and args.export.resolve() == args.config.resolve():
         raise ValueError("The export would overwrite the input configuration")
     if (saved or args.list) and not args.db.is_file():
         raise ValueError(f"Database does not exist: {args.db}")
-    if args.gui and (args.list or args.export_run or args.replay):
-        raise ValueError("--list, --export-run and --replay are terminal operations")
+    if args.gui and (args.list or args.export_run or args.replay or args.remove_budget_limit):
+        raise ValueError("--list, --export-run, --replay and --remove-budget-limit are terminal operations")
 
 
 def new_run_config(args: argparse.Namespace) -> Config:
@@ -239,7 +246,7 @@ def new_run_config(args: argparse.Namespace) -> Config:
 
 async def command(args: argparse.Namespace) -> None:
     validate_arguments(args)
-    saved = args.resume or args.replay or args.reset or args.export_run
+    saved = args.resume or args.replay or args.reset or args.export_run or args.remove_budget_limit
     with database(args.db) as db:
         if args.list:
             for row in db.execute("SELECT id,tick,created_at FROM runs ORDER BY created_at,id"):
@@ -247,6 +254,14 @@ async def command(args: argparse.Namespace) -> None:
             return
         if saved:
             run = Run.load(db, saved)
+            if args.remove_budget_limit:
+                if run.config.mode != "llm":
+                    raise ValueError("Only saved LLM runs have a spending limit")
+                with writer(args.db, run), run.transaction():
+                    run.sql("UPDATE runs SET budget_limit_removed=1 WHERE id=:run")
+                    checkpoint = run.tick
+                print(f"Removed the LLM spending limit for run {run.id} at tick {checkpoint}.", flush=True)
+                return
             if args.reset:
                 run = Run.create(db, run.config)
         else:

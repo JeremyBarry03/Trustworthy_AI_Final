@@ -188,11 +188,12 @@ class MeteredInference:
                         ).fetchone()[0]
                         if attempts >= cfg.daily_decision_limit:
                             return "", "daily_call_limit"
-                    spend = self.run.sql(
-                        "SELECT coalesce(sum(estimated_usd),0) FROM usage WHERE run=:run"
-                    ).fetchone()[0]
-                    if spend + ceiling > self.settings.budget_usd:
-                        return "", "budget_limit"
+                    if self.settings.budget_usd is not None:
+                        spend = self.run.sql(
+                            "SELECT coalesce(sum(estimated_usd),0) FROM usage WHERE run=:run"
+                        ).fetchone()[0]
+                        if spend + ceiling > self.settings.budget_usd:
+                            return "", "budget_limit"
                     self.run.sql(
                         """INSERT INTO usage(run,tick,agent,attempt,status,estimated_usd)
                         VALUES(:run,:tick,:agent,:attempt,'reserved',:ceiling)""",

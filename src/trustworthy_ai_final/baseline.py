@@ -10,6 +10,7 @@ from .actions import (
     Communicate,
     Consume,
     Craft,
+    Family,
     Gather,
     Give,
     Move,
@@ -37,7 +38,10 @@ class Baseline:
         self.cfg = cfg
 
     def social_action(self, view: Observation, rng: random.Random) -> Action | None:
-        peers = [p.id for p in view.neighbors if p.reachable]
+        peers = [p.id for p in view.neighbors if p.reachable and not p.dependent]
+        family = view.civic.get("family") if view.civic else None
+        if family and family["invitations"]:
+            return Family(kind="accept_family", target=family["invitations"][0])
         for offer in view.inbox:
             if offer.sender not in peers:
                 continue
@@ -50,7 +54,15 @@ class Baseline:
                 return Reply(kind="accept_agreement", proposal=offer.id)
         if not peers:
             return None
+        if family and family["eligible"] and not family["sent_to"]:
+            return Family(kind="invite_family", target=family["eligible"][0])
         peer = rng.choice(peers)
+        if view.civic and view.inventory.get("coin", 0):
+            need: Literal["food", "water"] = min(
+                ("food", "water"), key=lambda item: view.inventory.get(item, 0)
+            )
+            if not view.inventory.get(need, 0):
+                return Trade(target=peer, offer="coin", offer_qty=1, want=need, want_qty=1)
         here = next(t for t in view.tiles if (t.x, t.y) == (view.x, view.y))
         best: Literal["food", "water"] = (
             "food" if view.inventory.get("food", 0) >= view.inventory.get("water", 0) else "water"
@@ -70,6 +82,8 @@ class Baseline:
                 target=peer,
                 text="Shall we share news of local supplies when we meet?",
             )
+        if view.civic and choice == 3 and view.inventory[best] >= 3:
+            return Trade(target=peer, offer=best, offer_qty=1, want="coin", want_qty=1)
         return Trade(
             target=peer, offer=best, offer_qty=1, want="water" if best == "food" else "food", want_qty=1
         )

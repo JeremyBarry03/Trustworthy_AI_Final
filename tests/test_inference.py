@@ -7,7 +7,7 @@ import httpx2
 import pytest
 from openai import AsyncOpenAI
 
-from trustworthy_ai_final.cli import command, parser
+from trustworthy_ai_final.cli import command, parser, writer
 from trustworthy_ai_final.cognition import Cognition
 from trustworthy_ai_final.config import Config, LLMSettings
 from trustworthy_ai_final.llm import Completion, MeteredInference
@@ -253,6 +253,33 @@ def test_zero_budget_and_oversized_context_skip_transport(tmp_path: Path) -> Non
         assert asyncio.run(client.request(1, 1, "x" * 10001))[1] == "context_limit"
         assert asyncio.run(client.request(1, 1, "hello"))[1] == "budget_limit"
         assert fake.calls == 0
+
+
+def test_removing_saved_budget_releases_metered_inference_without_advancing(tmp_path: Path) -> None:
+    cfg = Config(mode="llm", width=12, height=8, population_per_village=1, llm=LLMSettings(budget_usd=0))
+    path = tmp_path / "limited.sqlite3"
+    fake = FakeModel()
+    with database(path) as db:
+        run = Run.create(db, cfg)
+        assert Config().llm.budget_usd is None
+        assert asyncio.run(MeteredInference(run, fake).request(1, 1, "hello"))[1] == "budget_limit"
+        saved_id = run.id
+        args = parser().parse_args(["--db", str(path), "--remove-budget-limit", saved_id])
+        with writer(path, run), pytest.raises(ValueError, match="active writer"):
+            asyncio.run(command(args))
+        assert Run.load(db, saved_id).config.llm.budget_usd == 0
+
+    asyncio.run(command(args))
+    with database(path) as db:
+        loaded = Run.load(db, saved_id)
+        assert loaded.tick == 0 and loaded.config.llm.budget_usd is None
+        assert (
+            loaded.sql("SELECT json_extract(config,'$.llm.budget_usd') FROM runs WHERE id=:run").fetchone()[0]
+            == 0
+        )
+        assert fake.calls == 0
+        assert asyncio.run(MeteredInference(loaded, fake).request(1, 1, "hello"))[1] == "ok"
+        assert loaded.sql("SELECT status FROM usage WHERE run=:run").fetchone()[0] == "metered"
 
 
 def test_adaptive_planning_reassigns_a_slot_and_drinks_while_idle(tmp_path: Path) -> None:

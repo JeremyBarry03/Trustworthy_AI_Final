@@ -143,6 +143,7 @@ class Desktop:
                 self.analytics.cache_key = ()
                 self.world.feed_scroll = 0
                 self.graph.query = self.agents.query = ""
+                self.agents.ranking = ""
                 self.graph.edge = None
                 self.graph.pan.update(0, 0)
                 self.graph.zoom = 1.0
@@ -495,7 +496,10 @@ class Desktop:
                     self.graph.query = ""
                     self.graph.pan.update(0, 0)
                     self.graph.zoom = 1.0
-                self.screens[v.tab].action(key, v)
+                previous_tab = v.tab
+                self.screens[previous_tab].action(key, v)
+                if previous_tab != "Agents" and v.tab == "Agents":
+                    self.agents.ranking = ""
 
     def event(self, e: pg.event.Event, pos: tuple[int, int]) -> None:
         if e.type == pg.QUIT:

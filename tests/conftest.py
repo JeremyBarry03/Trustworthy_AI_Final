@@ -13,7 +13,12 @@ def run(tmp_path: Path) -> Iterator[Run]:
         run = Run.create(
             db,
             Config(
-                width=12, height=8, population_per_village=2, societal_focus=False, household_economy=False
+                width=12,
+                height=8,
+                population_per_village=2,
+                societal_focus=False,
+                household_economy=False,
+                civic_economy=False,
             ),
         )
         with run.transaction():

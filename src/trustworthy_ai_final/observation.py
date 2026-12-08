@@ -2,11 +2,13 @@
 
 import json
 import re
+import sqlite3
 from collections import defaultdict
 
 from pydantic import BaseModel
 
 from .actions import Action
+from .civic import family_options
 from .economy import holdings
 from .households import SHARING_TRUST
 from .persistence import Run, encode
@@ -34,6 +36,8 @@ class Peer(BaseModel):
     interactions: int
     urgent_need: str | None = None
     available_goods: dict[str, int] | None = None
+    reputation: int | None = None
+    dependent: bool | None = None
 
 
 class Offer(BaseModel):
@@ -108,6 +112,7 @@ class Observation(BaseModel):
     recent_trades: list[dict] = []
     housing: dict | None = None
     ration_deficit: dict[str, int] | None = None
+    civic: dict | None = None
 
 
 def retrieve(episodes: list[Episode], tick: int, query: str, limit: int, day: int) -> list[Episode]:
@@ -173,10 +178,13 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
         Peer.model_validate(dict(peer))
         for peer in run.sql(
             f"""SELECT t.id,t.name,t.home,t.x,t.y,
-        abs(t.x-:x)+abs(t.y-:y)<=:reach AS reachable,coalesce(r.trust,0) AS trust,coalesce(r.interactions,0) AS interactions
+        abs(t.x-:x)+abs(t.y-:y)<=:reach AS reachable,coalesce(r.trust,0) AS trust,coalesce(r.interactions,0) AS interactions,
+        CASE WHEN :civic THEN t.reputation END AS reputation,CASE WHEN :civic THEN t.adult_tick>:tick END AS dependent
         FROM agents t LEFT JOIN relationships r ON r.run=t.run AND r.source=:agent AND r.target=t.id
         WHERE {near} AND t.id<>:agent AND t.health>0 ORDER BY reachable DESC,t.id""",
             agent=agent,
+            civic=cfg.civic_economy,
+            tick=tick,
             **peer_bounds,
         )
     ]
@@ -322,7 +330,7 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
                 tick=tick,
             )
         ]
-        if cfg.household_economy
+        if cfg.household_economy or cfg.civic_economy
         else [],
         housing=_housing_view(run, agent, x, y, neighbors) if cfg.household_economy else None,
         ration_deficit={"food": row["food_deficit"], "water": row["water_deficit"]}
@@ -337,7 +345,43 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
         else None,
         shared_geography=geography,
         meetings=meetings,
+        civic=_civic_view(run, row, tick, neighbors) if cfg.civic_economy else None,
     )
+
+
+def _civic_view(run: Run, agent: sqlite3.Row, tick: int, neighbors: list[Peer]) -> dict:
+    cfg = run.config
+    eligible = [
+        p.id for p in neighbors if p.reachable and not p.dependent and p.trust >= cfg.civic.family_trust
+    ]
+    standing = run.sql(
+        """SELECT tick,json_extract(report,:village) FROM village_history
+        WHERE run=:run AND tick<:tick ORDER BY tick DESC LIMIT 1""",
+        tick=tick,
+        village=f"$.{agent['home']}",
+    ).fetchone()
+    census = None
+    if standing and standing[1]:
+        recorded = json.loads(standing[1])
+        census = {
+            key: recorded[key] for key in ("population", "children", "founder_survival", "market_wealth")
+        }
+        census["tick"] = standing[0]
+    return {
+        "reputation": agent["reputation"],
+        "village_census": census,
+        "family": family_options(run, agent, tick, eligible) if cfg.household_economy else None,
+        "dependents": [
+            row[0]
+            for row in run.sql(
+                """SELECT child FROM families f JOIN agents a ON a.run=f.run AND a.id=f.child
+                WHERE f.run=:run AND (f.guardian_a=:agent OR f.guardian_b=:agent)
+                AND a.health>0 AND a.adult_tick>:tick ORDER BY child""",
+                agent=agent["id"],
+                tick=tick,
+            )
+        ],
+    }
 
 
 def _housing_view(run: Run, agent: int, x: int, y: int, neighbors: list[Peer]) -> dict:

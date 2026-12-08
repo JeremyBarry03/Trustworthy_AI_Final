@@ -111,7 +111,11 @@ def close_day(run: Run, tick: int) -> list[int]:
     )
     sheltered = {row["agent"] for row in home_rows}
     dead = []
-    for a in run.sql("SELECT * FROM agents WHERE run=:run AND health>0 ORDER BY id").fetchall():
+    for a in run.sql(
+        """SELECT a.* FROM agents a LEFT JOIN families f ON f.run=a.run AND f.child=a.id
+        WHERE a.run=:run AND a.health>0 AND (f.born IS NULL OR f.born<:tick) ORDER BY a.id""",
+        tick=tick,
+    ).fetchall():
         agent = a["id"]
         deficits = {}
         met = []

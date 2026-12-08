@@ -50,6 +50,17 @@ class GraphScreen:
     def close(self) -> None:
         self.pool.shutdown(wait=True, cancel_futures=True)
 
+    def _node_values(self, v: View, model: Projection, *, for_ranking: bool = False) -> dict | None:
+        if self.size in ("Reputation", "Cash"):
+            field = self.size.lower()
+            return {
+                i: a["reputation"] if field == "reputation" else a["inventory"].get("coin", 0)
+                for i in model.graph
+                if "market_wealth" in (a := v.residents[i])
+            }
+        ranking = METRIC_KEY.get(self.size, "degree_centrality" if for_ranking else "")
+        return model.metrics.get(ranking)
+
     def _refresh(self, v: View) -> None:
         key = (v.frame.run_id, v.frame.tick, self.filters, self.layout, self.generation)
         if self.displayed and (
@@ -179,7 +190,7 @@ class GraphScreen:
             c.text(self.failure or "Preparing graph…", r.x + 20, r.y + 18, 16, MUTED)
             return
         g = model.graph
-        metric = model.metrics.get(METRIC_KEY.get(self.size, "")) or {}
+        metric = self._node_values(v, model) or {}
         max_value = max(metric.values(), default=0)
         centers = (
             {i: j for j, group in enumerate(model.metrics["communities"]) for i in group}
@@ -247,7 +258,7 @@ class GraphScreen:
                     continue
                 agent = v.residents[i]
                 lit = not selected or i in neighbors
-                match = bool(self.query.strip() and self.query.casefold() in agent["name"].casefold())
+                match = bool(self.query.strip() and self.query.casefold() in v.name(i).casefold())
                 color = VILLAGE[agent["home"]] if lit or match else "#56605F"
                 pg.draw.circle(c.s, INK, p, radius + 2)
                 pg.draw.circle(c.s, color, p, radius)
@@ -264,7 +275,7 @@ class GraphScreen:
                 if selected == i or match:
                     pg.draw.circle(c.s, GOLD, p, radius + 5, 2)
                 if self.labels and (lit or match):
-                    label = agent["name"].removeprefix("Resident ")
+                    label = v.name(i).removeprefix("Resident ")
                     c.text(
                         label,
                         round(p.x) - font(13, "mono").size(label)[0] // 2,
@@ -309,7 +320,7 @@ class GraphScreen:
             if node:
                 resident = v.residents[node]
                 self.hover = [
-                    resident["name"],
+                    v.name(node),
                     resident["home"],
                     f"{g.in_degree(node)} incoming · {g.out_degree(node)} outgoing",
                 ]
@@ -375,20 +386,21 @@ class GraphScreen:
             y += 23
         c.rule(x, y + 4, w)
         y += 17
-        ranking = METRIC_KEY.get(self.size, "degree_centrality")
+        civic_size = self.size in ("Reputation", "Cash")
+        ranking = self._node_values(v, model, for_ranking=True)
         c.label((self.size if self.size != "Uniform" else "Degree") + " ranking", x, y)
         y += 23
-        if g.number_of_edges() and m[ranking] is None:
+        if g.number_of_edges() and ranking is None:
             c.text("N/A · did not converge", x, y, 14, MUTED)
             y += 25
-        elif g.number_of_edges():
-            for i, score in sorted(m[ranking].items(), key=lambda kv: (-kv[1], kv[0]))[:3]:
+        elif ranking and (civic_size or g.number_of_edges()):
+            for i, score in sorted(ranking.items(), key=lambda kv: (-kv[1], kv[0]))[:3]:
                 c.text(v.name(i), x, y, 14, VILLAGE[v.residents[i]["home"]])
-                c.text(f"{score:.3f}", r.right - 64, y, 13, TEXT, "mono")
+                c.text(f"{score:d}" if civic_size else f"{score:.3f}", r.right - 64, y, 13, TEXT, "mono")
                 c.hit(pg.Rect(x, y, w, 21), f"select/{i}")
                 y += 23
         else:
-            c.text("No observed interactions.", x, y, 14, MUTED)
+            c.text("No civic data." if civic_size else "No observed interactions.", x, y, 14, MUTED)
             y += 25
         c.rule(x, y, w)
         y += 14
@@ -401,7 +413,7 @@ class GraphScreen:
             if layer == "economic":
                 lines += [
                     f"T{e['tick']} · {e['quantity']} {e['item']} · "
-                    + ("gift" if e["proposal"] is None else "barter")
+                    + ("gift" if e["proposal"] is None else "trade")
                     for e in v.values["transfers"]
                     if (e["sender"], e["recipient"]) == (s, t)
                 ]
@@ -471,7 +483,12 @@ class GraphScreen:
         elif key == "expand":
             self.expanded = not self.expanded
         elif key == "size":
-            self.size = SIZE_METRICS[(SIZE_METRICS.index(self.size) + 1) % len(SIZE_METRICS)]
+            choices: tuple[str, ...] = SIZE_METRICS
+            if any("market_wealth" in resident for resident in v.residents.values()):
+                choices += ("Reputation", "Cash")
+            self.size = (
+                choices[(choices.index(self.size) + 1) % len(choices)] if self.size in choices else choices[0]
+            )
         elif key == "layout":
             self.layout = LAYOUTS[(LAYOUTS.index(self.layout) + 1) % len(LAYOUTS)]
         elif key == "reset_graph":

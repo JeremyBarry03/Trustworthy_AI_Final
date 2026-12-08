@@ -10,10 +10,12 @@ from .view import View
 
 GROUPS = {
     "Villages": ("Population", "Food stores", "Water stores", "Inventory inequality"),
-    "Economy": ("Harvest", "Survival consumption", "Barter volume", "Cross-village barter"),
+    "Economy": ("Harvest", "Survival consumption", "Goods traded", "Cross-village goods"),
     "Cooperation": ("Completed trades", "Gifts", "Cooperative actions", "Cross-village interactions"),
     "Networks": ("Density", "Cross-village edges", "Communities", "Village assortativity"),
     "Inference": ("Provider attempts", "Estimated cost", "Input tokens", "Output tokens"),
+    "Wealth": ("Market-valued wealth", "Coin balances", "Coin spending", "Coin inequality"),
+    "Growth": ("Births", "Dependent children", "Founder survival", "Average reputation"),
 }
 REGIONAL = {
     "Food stores": ("food", "units held"),
@@ -21,11 +23,19 @@ REGIONAL = {
     "Inventory inequality": ("gini", "Gini coefficient"),
     "Harvest": ("production", "units / day"),
     "Survival consumption": ("consumption", "units / day"),
-    "Barter volume": ("volume", "units sent / day"),
-    "Cross-village barter": ("cross_volume", "units sent / day"),
+    "Goods traded": ("volume", "goods sent / day"),
+    "Cross-village goods": ("cross_volume", "goods sent / day"),
     "Completed trades": ("trades", "trades / day"),
     "Gifts": ("gifts", "gifts sent / day"),
     "Cooperative actions": ("cooperation", "actions / day"),
+    "Market-valued wealth": ("market_wealth", "coins + priced goods, in coins"),
+    "Coin balances": ("cash", "coins held by living residents"),
+    "Coin spending": ("coin_spending", "coins paid for goods / day"),
+    "Coin inequality": ("cash_gini", "Gini coefficient"),
+    "Births": ("births", "births / day"),
+    "Dependent children": ("children", "living children"),
+    "Founder survival": ("founder_survival", "share of founding residents alive"),
+    "Average reputation": ("reputation", "points per living resident"),
 }
 NETWORK = {
     "Density": "density",
@@ -67,7 +77,7 @@ def series(title: str, days: list[dict], layer_filter: str = "All layers") -> tu
                 elif key in ("food", "water"):
                     value = row["inventory"].get(key, 0)
                 else:
-                    value = row[key]
+                    value = row.get(key)
                 values.append(value)
             result.append(Series(village, color, values))
         return unit, result
@@ -143,17 +153,19 @@ class AnalyticsScreen:
             w = max(77, len(title) * 8 + 20)
             c.button(pg.Rect(x, r.y, w, 30), title, "group/" + title, self.group == title)
             x += w + 5
+        chart_offset = 42
         if self.group == "Networks":
-            c.button(pg.Rect(x + 8, r.y, 152, 30), self.layer_filter + "  ›", "chart_layer")
+            c.button(pg.Rect(r.x, r.y + 38, 152, 28), self.layer_filter + "  ›", "chart_layer")
+            chart_offset = 76
         if not v.past:
             c.button(pg.Rect(r.right - 308, r.y, 116, 30), "Export Recap", "recap")
             c.button(pg.Rect(r.right - 186, r.y, 90, 30), "Export CSV", "csv")
             c.button(pg.Rect(r.right - 90, r.y, 90, 30), "Export JSON", "json")
         w = (r.w - 12) // 2
-        h = (r.h - 120) // 2
+        h = (r.h - 78 - chart_offset) // 2
         hover = []
         for j, (title, (unit, lines)) in enumerate(self.charts.items()):
-            box = pg.Rect(r.x + (j % 2) * (w + 12), r.y + 42 + (j // 2) * (h + 10), w, h)
+            box = pg.Rect(r.x + (j % 2) * (w + 12), r.y + chart_offset + (j // 2) * (h + 10), w, h)
             hover += self._chart(c, box, title, unit, lines, history)
         bar = pg.Rect(r.x, r.bottom - 55, r.w, 55)
         c.panel(bar)

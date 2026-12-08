@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, 
 
 Village = Literal["Buryport", "Greylock"]
 Natural = Literal["food", "water", "timber", "stone", "iron"]
-Item = Literal["food", "water", "timber", "stone", "iron", "pick", "basket"]
+Item = Literal["food", "water", "timber", "stone", "iron", "pick", "basket", "coin"]
 Land = Literal["grassland", "farmland", "riverbank", "pines", "ridge"]
 Capacity = Annotated[int, Field(ge=0, le=1_000_000)]
 LLMProvider = Literal["openai", "gemini", "anthropic"]
@@ -22,6 +22,7 @@ CONDITIONS = {
 }
 TRAITS = ("openness", "conscientiousness", "extraversion", "agreeableness", "neuroticism")
 VILLAGES: tuple[Village, Village] = ("Buryport", "Greylock")
+RESIDENT_ID_LIMIT = 1000
 
 
 class Settings(BaseModel):
@@ -104,6 +105,14 @@ class SocialRules(Settings):
     conversation_trust: float = Field(0.02, ge=0, le=1)
 
 
+class CivicRules(Settings):
+    starting_coins: Capacity = 12
+    distinct_child_names: bool = True
+    childhood_days: PositiveInt = 7
+    family_rations_per_guardian: PositiveInt = 2
+    family_trust: float = Field(0.05, ge=0, le=1)
+
+
 class LLMSettings(Settings):
     adaptive_planning: bool = True
     survival_fallback: bool = True
@@ -114,7 +123,7 @@ class LLMSettings(Settings):
     retries: int = Field(1, ge=0, le=3)
     input_usd_per_million: float = Field(0.25, gt=0)
     output_usd_per_million: float = Field(2, gt=0)
-    budget_usd: float = Field(2, ge=0)
+    budget_usd: float | None = Field(None, ge=0)
     max_input_bytes: int = Field(10000, ge=4096, le=100000)
     max_output_tokens: int = Field(1200, ge=64, le=8000)
 
@@ -155,6 +164,7 @@ class Config(Settings):
     cross_village_access: bool = True
     shared_geography: bool = True
     household_economy: bool = True
+    civic_economy: bool = True
     # Boolean values identify historical checkpoints using the two former survival rules.
     societal_focus: bool | None = Field(None, repr=False)
     starting_inventory: dict[Item, Capacity] = {"food": 3, "water": 3, "timber": 1}
@@ -167,6 +177,7 @@ class Config(Settings):
     greylock_terrain: dict[Land, PositiveInt] = {"pines": 6, "ridge": 5, "riverbank": 2, "grassland": 1}
     rules: Rules = Rules()
     social: SocialRules = SocialRules()
+    civic: CivicRules = CivicRules()
     llm: LLMSettings = LLMSettings()
     shock: Shock | None = None
 
@@ -185,6 +196,8 @@ class Config(Settings):
             raise ValueError("Each village needs at least one weighted land terrain")
         if self.decisions_per_day > self.ticks_per_day:
             raise ValueError("decisions_per_day cannot exceed ticks_per_day")
+        if "coin" in self.starting_inventory:
+            raise ValueError("Set civic.starting_coins to configure the starting coin supply")
         return self
 
     def with_condition(self, condition: str) -> Self:

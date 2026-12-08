@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from ..config import Config
+from ..config import RESIDENT_ID_LIMIT, Config
 
 
 def encode(value: object) -> str:
@@ -31,6 +31,8 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
             "003_meetings.sql",
             "004_resident_state.sql",
             "005_households.sql",
+            "006_budget_override.sql",
+            "007_civic_economy.sql",
         )
         if version > len(migrations):
             raise ValueError(f"Unsupported SQLite schema version {version}")
@@ -58,13 +60,15 @@ class Run:
 
     @classmethod
     def load(cls, db: sqlite3.Connection, run_id: str) -> "Run":
-        row = db.execute("SELECT config FROM runs WHERE id=?", (run_id,)).fetchone()
+        row = db.execute("SELECT config,budget_limit_removed FROM runs WHERE id=?", (run_id,)).fetchone()
         if row is None:
             raise ValueError(f"Unknown simulation run {run_id!r}")
         fields = json.loads(row["config"])
         fields.setdefault("named_agents", False)
         fields.setdefault("shared_geography", False)
         fields.setdefault("household_economy", False)
+        fields.setdefault("civic_economy", False)
+        fields.setdefault("civic", {}).setdefault("distinct_child_names", False)
         fields.setdefault("societal_focus", False)
         fields.setdefault("rules", {}).setdefault("interaction_range", 1)
         fields["rules"].setdefault("buryport_river_water_bonus", 0)
@@ -72,6 +76,8 @@ class Run:
         llm = fields.setdefault("llm", {})
         llm.setdefault("adaptive_planning", False)
         llm.setdefault("survival_fallback", False)
+        if row["budget_limit_removed"]:
+            llm["budget_usd"] = None
         return cls(db, run_id, Config.model_validate(fields))
 
     @classmethod
@@ -100,6 +106,10 @@ class Run:
 
     def many(self, statement: str, records: Iterator[Mapping[str, object]]) -> None:
         self.db.executemany(statement, ({**row, "run": self.id} for row in records))
+
+    def interaction_id(self, tick: int, agent: int) -> int:
+        stride = RESIDENT_ID_LIMIT if self.config.civic_economy else 2 * self.config.population_per_village
+        return tick * stride + agent
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

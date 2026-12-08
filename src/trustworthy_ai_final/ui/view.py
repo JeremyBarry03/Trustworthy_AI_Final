@@ -30,7 +30,10 @@ class View:
         return self.frame.live_tick != self.frame.tick
 
     def name(self, resident: int | None) -> str:
-        return self.residents[resident]["name"] if resident in self.residents else "World"
+        if resident is None or resident not in self.residents:
+            return "World"
+        agent = self.residents[resident]
+        return agent["name"] + (" (child)" if agent["adult_tick"] > self.frame.tick else "")
 
 
 def description(action: dict) -> str:

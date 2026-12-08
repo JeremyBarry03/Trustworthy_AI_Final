@@ -40,6 +40,11 @@ class InviteHousemate(Intent):
     target: Identifier
 
 
+class Family(Intent):
+    kind: Literal["invite_family", "accept_family"]
+    target: Identifier
+
+
 class Communicate(Intent):
     kind: Literal["communicate", "propose_agreement"]
     target: Identifier
@@ -111,6 +116,7 @@ Action = Annotated[
     | Craft
     | Build
     | InviteHousemate
+    | Family
     | OrganizeMeeting
     | JoinMeeting
     | SpeakMeeting

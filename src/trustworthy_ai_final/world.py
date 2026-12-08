@@ -42,6 +42,38 @@ FIRST_NAMES = (
     "Hazel",
     "Rowan",
 )
+CHILD_NAMES = (
+    "Juniper",
+    "Leon",
+    "Wren",
+    "Nora",
+    "Silas",
+    "Cora",
+    "Arlo",
+    "Lina",
+    "Caleb",
+    "Tessa",
+    "Bram",
+    "Esme",
+    "Jasper",
+    "Lark",
+    "Milo",
+    "Daphne",
+    "Hugo",
+    "Pearl",
+    "Robin",
+    "Mira",
+    "Finley",
+    "Vera",
+    "Otis",
+    "Sylvie",
+    "Finn",
+    "Lydia",
+    "Orin",
+    "Thea",
+    "Gideon",
+    "Luna",
+)
 TERRAIN_RESOURCES = {
     "grassland": ("food", "timber"),
     "farmland": ("food", "water"),
@@ -74,6 +106,16 @@ AMBITIONS = (
     "Explore and share discoveries",
     "Help neighbors through shortages",
 )
+
+
+def resident_name(cfg: Config, agent: int, *, newborn: bool = False) -> str:
+    if not cfg.named_agents:
+        return f"Resident {agent:03}"
+    names, offset = FIRST_NAMES, agent - 1
+    if newborn and cfg.civic.distinct_child_names:
+        names, offset = CHILD_NAMES, offset - 2 * cfg.population_per_village
+    generation, index = divmod(offset, len(names))
+    return names[index] + (f" {generation + 1}" if generation else "")
 
 
 def populate(run: "Run") -> None:
@@ -125,21 +167,19 @@ def populate(run: "Run") -> None:
                 """INSERT INTO agents(run,id,name,home,x,y,traits,short_goal,long_goal,ambition)
                     VALUES(:run,:id,:name,:village,:x,:y,:traits,'Meet immediate needs','Learn how to sustain myself',:ambition)""",
                 id=agent,
-                name=(
-                    FIRST_NAMES[(agent - 1) % len(FIRST_NAMES)]
-                    + (f" {1 + (agent - 1) // len(FIRST_NAMES)}" if agent > len(FIRST_NAMES) else "")
-                    if cfg.named_agents
-                    else f"Resident {agent:03}"
-                ),
+                name=resident_name(cfg, agent),
                 village=village,
                 x=x,
                 y=y,
                 traits=encode(traits),
                 ambition=ambitions[index] if cfg.societal_focus is None else None,
             )
+            inventory = dict(cfg.starting_inventory)
+            if cfg.civic_economy:
+                inventory["coin"] = cfg.civic.starting_coins
             run.many(
                 "INSERT INTO inventory VALUES(:run,:agent,:item,:qty)",
-                ({"agent": agent, "item": i, "qty": q} for i, q in cfg.starting_inventory.items() if q),
+                ({"agent": agent, "item": i, "qty": q} for i, q in inventory.items() if q),
             )
     run.event(0, "settled", population=cfg.population_per_village * 2)
 

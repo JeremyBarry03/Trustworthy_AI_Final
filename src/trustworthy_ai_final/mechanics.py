@@ -7,7 +7,9 @@ from .actions import (
     Build,
     Consume,
     Craft,
+    Family,
     Gather,
+    Give,
     InviteHousemate,
     JoinMeeting,
     LeaveMeeting,
@@ -16,6 +18,7 @@ from .actions import (
     Simple,
     SpeakMeeting,
 )
+from .civic import REPUTATION_ACTIONS, credit_reputation, family_action, provision_children
 from .economy import Rejected, change_stock, holdings, interact, pay
 from .households import close_day, housing_action, tend_garden
 from .meetings import meeting_action
@@ -121,6 +124,8 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
     try:
         if not actor["health"]:
             raise Rejected("Resident has died")
+        if actor["adult_tick"] > tick:
+            raise Rejected("Dependent children cannot take actions")
         if isinstance(action, Move):
             cost, details["arrived"] = _move(run, actor, action)
         elif isinstance(action, Gather):
@@ -167,6 +172,9 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
                 f"Resident {agent} invited you to share shelter at ({actor['x']}, {actor['y']}).",
                 5,
             )
+        elif isinstance(action, Family):
+            details.update(family_action(run, tick, actor, action))
+            target = action.target
         elif isinstance(action, Craft):
             ingredients = rules.recipes.get(action.product)
             if not ingredients:
@@ -203,6 +211,12 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
             raise Rejected("Insufficient energy")
         if cost:
             run.sql("UPDATE agents SET energy=energy-:cost WHERE run=:run AND id=:id", cost=cost, id=agent)
+        if run.config.civic_economy and (
+            action.kind in REPUTATION_ACTIONS or isinstance(action, Give) and action.item != "coin"
+        ):
+            credit_reputation(run, tick, agent, action.kind)
+            if action.kind == "accept_trade" and target is not None:
+                credit_reputation(run, tick, target, action.kind)
     except Rejected as error:
         run.db.execute("ROLLBACK TO intention")
         run.event(tick, "rejected", agent, intention=action.model_dump(), reason=str(error))
@@ -229,6 +243,8 @@ def metabolize(run: Run, tick: int) -> None:
     )
     if cfg.household_economy:
         if tick % cfg.ticks_per_day == 0:
+            if cfg.civic_economy:
+                provision_children(run, tick)
             for agent in close_day(run, tick):
                 _record_death(run, tick, agent)
         return
@@ -268,6 +284,7 @@ def _record_death(run: Run, tick: int, agent: int) -> None:
     run.event(tick, "death", agent, cause="deprivation")
     run.sql("UPDATE agents SET plan='[]' WHERE run=:run AND id=:id", id=agent)
     run.sql("DELETE FROM shelter_residents WHERE run=:run AND agent=:id", id=agent)
+    run.sql("DELETE FROM family_requests WHERE run=:run AND (sender=:id OR recipient=:id)", id=agent)
     run.sql(
         """UPDATE proposals SET status='expired' WHERE run=:run AND status='open'
             AND (sender=:id OR recipient=:id)""",

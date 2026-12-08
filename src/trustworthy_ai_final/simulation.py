@@ -144,9 +144,15 @@ class Simulation:
         cfg = run.config
         with run.transaction():
             tick = run.tick + 1
-            offset = (tick - 1) % len(self.priority)
-            order = self.priority[offset:] + self.priority[:offset]
-            living = {r[0] for r in run.sql("SELECT id FROM agents WHERE run=:run AND health>0")}
+            living = {
+                r[0]
+                for r in run.sql(
+                    "SELECT id FROM agents WHERE run=:run AND health>0 AND adult_tick<=:tick", tick=tick
+                )
+            }
+            priority = self.priority + sorted(living.difference(self.priority))
+            offset = (tick - 1) % len(priority)
+            order = priority[offset:] + priority[:offset]
             active = [a for a in order if a in living]
             views = [observe(run, a, tick) for a in self._decision_agents(active, tick)]
         # Every view was detached before any policy was invoked.
@@ -161,6 +167,16 @@ class Simulation:
                 """UPDATE proposals SET status='expired' WHERE run=:run AND status='open' AND tick<=:old""",
                 old=tick - cfg.rules.proposal_lifetime,
             )
+            if cfg.civic_economy:
+                run.sql(
+                    "DELETE FROM family_requests WHERE run=:run AND tick<=:old",
+                    old=tick - cfg.rules.proposal_lifetime,
+                )
+                for resident in run.sql(
+                    "SELECT id FROM agents WHERE run=:run AND adult_tick=:tick AND health>0 ORDER BY id",
+                    tick=tick,
+                ):
+                    run.event(tick, "adulthood", resident[0])
             for view, decision in zip(views, decisions, strict=True):
                 learn(run, view)
                 plan = decision.plan

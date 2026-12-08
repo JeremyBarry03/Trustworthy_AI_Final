@@ -17,7 +17,7 @@ def meeting_action(
         raise Rejected("Communication is disabled")
     agent = actor["id"]
     if isinstance(action, OrganizeMeeting):
-        meeting = tick * (2 * run.config.population_per_village) + agent
+        meeting = run.interaction_id(tick, agent)
         run.sql(
             "INSERT INTO meetings VALUES(:run,:id,:agent,:topic,:x,:y,:tick,:end)",
             id=meeting,

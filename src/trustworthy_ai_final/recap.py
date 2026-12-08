@@ -33,7 +33,9 @@ def _highlight(event: sqlite3.Row, detail: dict, village_boundary: int) -> str |
         case "accept_trade":
             if event["offer"] is None:
                 return f"{actor} accepted trade #{detail['proposal']} from {target}."
-            scope = "Cross-village barter" if event["actor_home"] != event["target_home"] else "Barter"
+            cross = event["actor_home"] != event["target_home"]
+            trade = "purchase" if "coin" in (event["offer"], event["want"]) else "barter"
+            scope = f"Cross-village {trade}" if cross else trade.capitalize()
             return (
                 f"{scope} · {target} traded {event['offer_qty']} {event['offer']} to {actor} "
                 f"for {event['want_qty']} {event['want']}."
@@ -73,6 +75,10 @@ def _highlight(event: sqlite3.Row, detail: dict, village_boundary: int) -> str |
             return f"{detail['village']} {detail['resource']} renewal set to {detail['percent_remaining']}%."
         case "death":
             return f"{actor} died ({detail.get('cause', 'cause unrecorded')})."
+        case "birth":
+            return f"{actor} was born in {event['actor_home']} and reaches adulthood at tick {detail['adulthood_tick']}."
+        case "adulthood":
+            return f"{actor} reached adulthood."
     return None
 
 

@@ -1,4 +1,4 @@
-"""Searchable resident directory, recorded intentions and personal history."""
+"""Searchable resident directory, rankings and personal history."""
 
 import math
 
@@ -8,7 +8,7 @@ from .pixels import resident_art
 from .theme import BORDER, DEEP, GOLD, MUTED, TEXT, VILLAGE, Canvas, wrapped
 from .view import View, description
 
-SECTIONS = ("Status", "Intentions", "Memory", "Knowledge", "Relations", "Exchange", "Messages")
+SECTIONS = ("Status", "Family", "Intentions", "Memory", "Knowledge", "Relations", "Exchange", "Messages")
 
 
 class AgentsScreen:
@@ -16,6 +16,7 @@ class AgentsScreen:
         self.query = ""
         self.typing = False
         self.section = "Status"
+        self.ranking = ""
         self.directory = pg.Rect(0, 0, 0, 0)
         self.detail = pg.Rect(0, 0, 0, 0)
         self.offset = self.scroll = 0
@@ -32,20 +33,25 @@ class AgentsScreen:
             "search",
             self.typing,
         )
+        row_top = y + 85
+        civic = any("market_wealth" in a for a in v.residents.values())
+        if civic:
+            c.button(pg.Rect(x, y + 78, w - 28, 30), "Rankings", "rankings", bool(self.ranking))
+            row_top += 38
         rows: list[tuple[str, dict | None]] = []
         for village in VILLAGE:
             residents = [
                 a
                 for a in v.residents.values()
-                if a["home"] == village and self.query.casefold() in a["name"].casefold()
+                if a["home"] == village and self.query.casefold() in v.name(a["id"]).casefold()
             ]
             if residents:
                 rows.append((village, None))
                 rows.extend((village, a) for a in residents)
-        visible = (r.h - 100) // 30
+        visible = max(0, (r.bottom - row_top - 2) // 30)
         self.offset = max(0, min(self.offset, len(rows) - visible))
         for j, (village, a) in enumerate(rows[self.offset : self.offset + visible]):
-            top = y + 85 + j * 30
+            top = row_top + j * 30
             if not a:
                 c.text(village.upper(), x, top, 13, VILLAGE[village], "bold")
                 continue
@@ -53,14 +59,17 @@ class AgentsScreen:
             if a["id"] == v.selected:
                 pg.draw.rect(c.s, BORDER, box, border_radius=3)
             c.s.blit(resident_art(a["id"], village, 24), (x + 2, top))
-            c.text(a["name"], x + 29, top, 15)
+            c.text(v.name(a["id"]), x + 29, top, 15, width=box.w - (72 if not a["health"] else 36))
             if not a["health"]:
                 c.text("Died", box.right - 42, top, 13, MUTED)
             c.hit(box, f"select/{a['id']}")
         if not rows:
-            c.text("No matching residents.", x, y + 88, 15, MUTED)
+            c.text("No matching residents.", x, row_top + 3, 15, MUTED)
         profile = pg.Rect(self.directory.right + 12, r.y, r.w - w - 12, r.h)
         c.panel(profile)
+        if civic and self.ranking:
+            self._rankings(c, profile.inflate(-36, -26), v)
+            return
         if v.selected is None:
             c.text("Select a resident", profile.x + 24, profile.y + 22, 26, TEXT, "serif")
             c.text(
@@ -77,10 +86,10 @@ class AgentsScreen:
         c.panel(portrait, DEEP)
         art = resident_art(a["id"], a["home"], 55)
         c.s.blit(art, art.get_rect(center=portrait.center))
-        c.text(a["name"], x + 76, y - 2, 30, TEXT, "serif")
+        c.text(v.name(a["id"]), x + 76, y - 2, 30, TEXT, "serif", width=profile.w - 273)
         c.text(
             f"{a['home']}    ·    Tile ({a['x']}, {a['y']})    ·    "
-            + ("Living" if a["health"] else "Deceased"),
+            + ("Deceased" if not a["health"] else "Child" if a["adult_tick"] > v.frame.tick else "Living"),
             x + 77,
             y + 38,
             15,
@@ -99,6 +108,9 @@ class AgentsScreen:
         if self.section == "Status":
             self._status(c, v, a)
             return
+        if self.section == "Family":
+            self._family(c, v, a)
+            return
         c.text(self.section, x, y, 23, TEXT, "serif")
         y += 37
         if self.section == "Relations":
@@ -112,6 +124,43 @@ class AgentsScreen:
         self.scroll = max(0, min(self.scroll, len(chunks) - visible))
         for j, line in enumerate(chunks[self.scroll : self.scroll + visible]):
             c.text(line, x, y + j * 23, 15)
+
+    def _rankings(self, c: Canvas, r: pg.Rect, v: View) -> None:
+        c.text("Resident rankings", r.x, r.y, 26, TEXT, "serif")
+        for j, (label, field) in enumerate((("Wealth", "market_wealth"), ("Reputation", "reputation"))):
+            c.button(
+                pg.Rect(r.x + j * 110, r.y + 38, 104, 30),
+                label,
+                f"rank/{field}",
+                self.ranking == field,
+            )
+        rows = sorted(
+            (a for a in v.residents.values() if a["health"] > 0),
+            key=lambda a: (-a[self.ranking], v.name(a["id"]).casefold(), a["id"]),
+        )
+        columns = (r.x, r.x + 54, r.x + r.w * 47 // 100, r.x + r.w * 68 // 100, r.x + r.w * 85 // 100)
+        for heading, x in zip(
+            ("Rank", "Resident", "Village", "Wealth (coins)", "Reputation"), columns, strict=True
+        ):
+            c.label(heading, x, r.y + 85)
+        c.rule(r.x, r.y + 106, r.w)
+        self.detail = pg.Rect(r.x, r.y + 110, r.w, max(0, r.h - 110))
+        if not rows:
+            c.text("No living residents.", r.x, self.detail.y + 4, 15, MUTED)
+            return
+        visible = self.detail.h // 30
+        self.scroll = max(0, min(self.scroll, len(rows) - visible))
+        for j, a in enumerate(rows[self.scroll : self.scroll + visible]):
+            y = self.detail.y + j * 30
+            row = pg.Rect(r.x, y, r.w, 29)
+            if row.collidepoint(c.mouse):
+                pg.draw.rect(c.s, BORDER, row, border_radius=3)
+            c.text(self.scroll + j + 1, columns[0], y + 5, 15, GOLD, "mono")
+            c.text(v.name(a["id"]), columns[1], y + 5, 15, width=columns[2] - columns[1] - 8)
+            c.text(a["home"], columns[2], y + 5, 15, VILLAGE[a["home"]])
+            c.text(f"{a['market_wealth']:,.2f}", columns[3], y + 5, 15, TEXT, "mono")
+            c.text(a["reputation"], columns[4], y + 5, 15, TEXT, "mono")
+            c.hit(row, f"select/{a['id']}")
 
     def _status(self, c: Canvas, v: View, a: dict) -> None:
         r = self.detail
@@ -152,6 +201,28 @@ class AgentsScreen:
         if y + 160 < r.bottom:
             c.label("Social neighbors", x, y + 146)
             self._ego(c, pg.Rect(x, y + 170, r.w, max(20, r.bottom - y - 170)), v, a["id"])
+
+    def _family(self, c: Canvas, v: View, a: dict) -> None:
+        r = self.detail
+        c.text(f"Family in {a['home']}", r.x, r.y, 23, TEXT, "serif")
+        y = r.y + 36
+        if "born" in a:
+            c.text(f"Born at tick {a['born']}  ·  Adulthood at tick {a['adult_tick']}", r.x, y, 14, MUTED)
+            y += 28
+        relatives = [("Parent", i) for i in a.get("parents", [])] + [
+            ("Child", i) for i in a.get("children", [])
+        ]
+        if not relatives:
+            c.text("No parents or children recorded.", r.x, y, 15, MUTED)
+            return
+        visible = max(1, (r.bottom - y) // 38)
+        self.scroll = max(0, min(self.scroll, len(relatives) - visible))
+        for role, i in relatives[self.scroll : self.scroll + visible]:
+            relative = v.residents[i]
+            c.text(role, r.x, y + 8, 14, MUTED)
+            label = v.name(i) + ("  ·  Deceased" if not relative["health"] else "")
+            c.button(pg.Rect(r.x + 86, y, min(270, r.w - 86), 32), label, f"select/{i}")
+            y += 38
 
     @staticmethod
     def _ego(c: Canvas, r: pg.Rect, v: View, i: int) -> None:
@@ -220,7 +291,13 @@ class AgentsScreen:
         records = v.values["messages" if self.section == "Messages" else "transfers"]
         lines = []
         if self.section == "Exchange":
-            lines.append("Recent barter rates this resident observed")
+            if "market_wealth" in a:
+                lines.append(
+                    f"Cash · {a['inventory'].get('coin', 0)} coins   |   "
+                    f"Market-valued wealth · {a['market_wealth']:,.2f} coins"
+                )
+                lines.append(f"Public reputation · {a['reputation']} points")
+            lines.append("Recent exchange rates this resident observed")
             prices = a.get("trade_prices", [])[:5]
             for price in prices:
                 given, wanted = price["offered"], price["received"]
@@ -251,6 +328,11 @@ class AgentsScreen:
         self.typing = key == "search"
         if key.startswith("select/"):
             v.selected = int(key.split("/")[1])
+            self.ranking = ""
+        elif key == "rankings":
+            self.ranking = "" if self.ranking else "market_wealth"
+        elif key.startswith("rank/"):
+            self.ranking = key.removeprefix("rank/")
         elif key.startswith("section/"):
             self.section = key.split("/")[1]
         elif key == "locate":

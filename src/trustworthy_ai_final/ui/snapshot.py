@@ -4,7 +4,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 
-from ..analytics import daily_history, village_totals
+from ..analytics import coin_prices, daily_history, market_wealth, village_totals
 from ..networks import Networks
 from ..persistence import Run
 from ..world import available
@@ -100,7 +100,7 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
         return [dict(r) for r in run.sql(query, **params)]
 
     agents = rows("""SELECT id,name,home,x,y,health,hunger,thirst,energy,short_goal,long_goal,traits,plan,ambition,
-                     food_deficit,water_deficit
+                     food_deficit,water_deficit,adult_tick,reputation
                      FROM agents WHERE run=:run ORDER BY id""")
     for agent in agents:
         for field in ("traits", "plan"):
@@ -113,6 +113,19 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
         "SELECT agent,item,quantity FROM inventory WHERE run=:run AND quantity>0"
     ):
         by_id[resident]["inventory"][item] = count
+    market_prices = coin_prices(run, tick) if run.config.civic_economy else {}
+    if run.config.civic_economy:
+        for agent in agents:
+            agent["market_wealth"] = market_wealth(agent["inventory"], market_prices)
+        for family in rows(
+            "SELECT child,guardian_a,guardian_b,born FROM families WHERE run=:run ORDER BY born,child"
+        ):
+            child = family["child"]
+            parents = [family["guardian_a"], family["guardian_b"]]
+            by_id[child]["parents"] = parents
+            by_id[child]["born"] = family["born"]
+            for parent in parents:
+                by_id[parent].setdefault("children", []).append(child)
     for r in run.sql(
         """SELECT actor,kind,detail,tick FROM events WHERE run=:run AND tick=:tick
                         AND actor IS NOT NULL AND kind!='shared_shelter'
@@ -229,7 +242,7 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
         "deposits": changed,
         "remaining": remaining,
         "structures": rows("SELECT x,y,kind FROM structures WHERE run=:run"),
-        "villages": village_totals(run, tick),
+        "villages": village_totals(run, tick, market_prices),
         "cost": run.sql("SELECT coalesce(sum(estimated_usd),0) FROM usage WHERE run=:run").fetchone()[0],
         "mode": cfg.mode,
         "provider": cfg.llm.provider,

@@ -92,7 +92,14 @@ def interact(run: Run, tick: int, actor: sqlite3.Row, action: Communicate | Give
         return resolve_reply(run, tick, actor, action)
     target = action.target
     local_partner(run, actor, target)
-    record_id = tick * (2 * run.config.population_per_village) + agent
+    record_id = run.interaction_id(tick, agent)
+    if not run.config.civic_economy and (
+        isinstance(action, Give)
+        and action.item == "coin"
+        or isinstance(action, Trade)
+        and "coin" in (action.offer, action.want)
+    ):
+        raise Rejected("Coins are unavailable in this run")
     if isinstance(action, Give):
         transfer(run, tick, agent, target, action.item, action.quantity, None)
         relate(run, tick, target, agent, run.config.social.gift_trust, 1)
@@ -153,7 +160,7 @@ def resolve_reply(run: Run, tick: int, actor: sqlite3.Row, action: Reply) -> int
     if action.kind == "accept_trade":
         transfer(run, tick, sender, agent, offer["offer"], offer["offer_qty"], action.proposal)
         transfer(run, tick, agent, sender, offer["want"], offer["want_qty"], action.proposal)
-        if run.config.household_economy:
+        if run.config.household_economy or run.config.civic_economy:
             _remember_trade_price(run, tick, sender, actor, offer)
     run.sql(
         "UPDATE proposals SET status=:status WHERE run=:run AND id=:id", status=status, id=action.proposal

@@ -157,7 +157,19 @@ class Cognition:
                 if cfg.household_economy
                 else ""
             )
-            return INSTRUCTIONS + housing + encode(context)
+            civic = (
+                "Village goals: keep residents healthy, grow through well-provisioned voluntary families, "
+                "and build wealth by producing goods and making useful trades. Coins are transferable using "
+                "propose_trade or give; negotiate prices from recent_trades and keep barter available. "
+                "Public reputation reflects completed trades, useful work and help. Consider it alongside "
+                "personal trust when choosing collaborators. "
+                "Invite an eligible neighbor with invite_family(target); accept with accept_family(target) "
+                "using the inviter's ID. Guardians need mutual trust, a shelter and spare food/water. "
+                "Children need supplies, cannot act until adulthood, and do not have to be raised.\n"
+                if cfg.civic_economy
+                else ""
+            )
+            return INSTRUCTIONS + housing + civic + encode(context)
 
         prompt = render()
         for key in (

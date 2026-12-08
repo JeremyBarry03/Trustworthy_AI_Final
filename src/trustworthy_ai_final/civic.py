@@ -1,0 +1,215 @@
+"""Voluntary families and reputation earned through recorded contributions."""
+
+import json
+import random
+import sqlite3
+
+from .actions import Family
+from .config import RESIDENT_ID_LIMIT, TRAITS
+from .economy import Rejected, change_stock, holdings, local_partner
+from .persistence import Run, encode
+from .world import AMBITIONS, resident_name
+
+REPUTATION_ACTIONS = {"accept_trade", "build", "tend_garden"}
+
+
+def credit_reputation(run: Run, tick: int, agent: int, kind: str) -> None:
+    day = (tick - 1) // run.config.ticks_per_day + 1
+    if run.sql(
+        "INSERT OR IGNORE INTO reputation_credits VALUES(:run,:agent,:day,:kind,:tick)",
+        agent=agent,
+        day=day,
+        kind=kind,
+        tick=tick,
+    ).rowcount:
+        run.sql("UPDATE agents SET reputation=reputation+1 WHERE run=:run AND id=:agent", agent=agent)
+
+
+def _home_tile(run: Run, resident: sqlite3.Row) -> tuple[int, int] | None:
+    x, y = resident["x"], resident["y"]
+    shelter = run.sql(
+        """SELECT 1 FROM structures s JOIN tiles t USING(run,x,y)
+        WHERE s.run=:run AND s.x=:x AND s.y=:y AND s.kind='shelter' AND t.village=:home""",
+        x=x,
+        y=y,
+        home=resident["home"],
+    ).fetchone()
+    return (x, y) if shelter else None
+
+
+def _guardian_ready(run: Run, resident: sqlite3.Row, tick: int) -> bool:
+    if not resident["health"] or resident["adult_tick"] > tick:
+        return False
+    if resident["food_deficit"] or resident["water_deficit"]:
+        return False
+    stock = holdings(run, resident["id"])
+    if min(stock.get("food", 0), stock.get("water", 0)) <= run.config.civic.family_rations_per_guardian:
+        return False
+    return not run.sql(
+        """SELECT 1 FROM families f JOIN agents a ON a.run=f.run AND a.id=f.child
+        WHERE f.run=:run AND (f.guardian_a=:agent OR f.guardian_b=:agent) AND a.health>0 AND a.adult_tick>:tick""",
+        agent=resident["id"],
+        tick=tick,
+    ).fetchone()
+
+
+def _family_site(run: Run, actor: sqlite3.Row, partner: sqlite3.Row, tick: int) -> tuple[int, int]:
+    local_partner(run, actor, partner["id"])
+    if actor["home"] != partner["home"]:
+        raise Rejected("Guardians must belong to the same village")
+    if not all(_guardian_ready(run, resident, tick) for resident in (actor, partner)):
+        raise Rejected("Both adult guardians need spare rations, no shortage, and no dependent child")
+    if (
+        run.sql(
+            """SELECT count(*) FROM relationships WHERE run=:run AND trust>=:trust AND
+        ((source=:a AND target=:b) OR (source=:b AND target=:a))""",
+            a=actor["id"],
+            b=partner["id"],
+            trust=run.config.civic.family_trust,
+        ).fetchone()[0]
+        != 2
+    ):
+        raise Rejected("Guardians need mutual trust")
+    site = _home_tile(run, actor) or _home_tile(run, partner)
+    if site is None:
+        raise Rejected("One guardian must be at a shelter in their home village")
+    return site
+
+
+def family_options(run: Run, actor: sqlite3.Row, tick: int, reachable: list[int]) -> dict:
+    if not reachable:
+        return {"eligible": [], "invitations": []}
+    applicants = {
+        row[0]
+        for row in run.sql(
+            """SELECT sender FROM family_requests WHERE run=:run AND recipient=:agent
+            AND tick<:now AND tick>:old""",
+            agent=actor["id"],
+            now=tick,
+            old=tick - run.config.rules.proposal_lifetime,
+        )
+    }
+    eligible = []
+    if _guardian_ready(run, actor, tick):
+        for peer in reachable:
+            partner = run.sql("SELECT * FROM agents WHERE run=:run AND id=:id", id=peer).fetchone()
+            if not partner or actor["home"] != partner["home"]:
+                continue
+            try:
+                _family_site(run, actor, partner, tick)
+            except Rejected:
+                continue
+            eligible.append(peer)
+    request = run.sql(
+        "SELECT recipient FROM family_requests WHERE run=:run AND sender=:agent AND tick>:old",
+        agent=actor["id"],
+        old=tick - run.config.rules.proposal_lifetime,
+    ).fetchone()
+    return {
+        "eligible": eligible[:5],
+        "invitations": [n for n in eligible if n in applicants][:5],
+        "sent_to": request[0] if request else None,
+    }
+
+
+def family_action(run: Run, tick: int, actor: sqlite3.Row, action: Family) -> dict:
+    if not run.config.civic_economy or not run.config.household_economy:
+        raise Rejected("Families are unavailable in this run")
+    partner = run.sql("SELECT * FROM agents WHERE run=:run AND id=:id", id=action.target).fetchone()
+    if partner is None:
+        raise Rejected("Unknown guardian")
+    site = _family_site(run, actor, partner, tick)
+    if action.kind == "invite_family":
+        run.sql(
+            """INSERT INTO family_requests VALUES(:run,:agent,:partner,:tick)
+            ON CONFLICT(run,sender) DO UPDATE SET recipient=excluded.recipient,tick=excluded.tick""",
+            agent=actor["id"],
+            partner=action.target,
+            tick=tick,
+        )
+        return {}
+    if not run.sql(
+        """SELECT 1 FROM family_requests WHERE run=:run AND sender=:partner AND recipient=:agent
+        AND tick<:now AND tick>:old""",
+        partner=action.target,
+        agent=actor["id"],
+        now=tick,
+        old=tick - run.config.rules.proposal_lifetime,
+    ).fetchone():
+        raise Rejected("No valid family invitation from this resident")
+
+    child = run.sql("SELECT max(id)+1 FROM agents WHERE run=:run").fetchone()[0]
+    if child > RESIDENT_ID_LIMIT:
+        raise Rejected("Resident limit reached")
+    cfg = run.config
+    rng = random.Random(f"{cfg.seed}:child:{child}")
+    traits = {
+        name: round(min(1, max(0, rng.gauss(cfg.personality_mean, cfg.personality_sd))), 3) for name in TRAITS
+    }
+    mature = tick + cfg.civic.childhood_days * cfg.ticks_per_day
+    run.sql(
+        """INSERT INTO agents(run,id,name,home,x,y,traits,short_goal,long_goal,ambition,adult_tick)
+        VALUES(:run,:id,:name,:home,:x,:y,:traits,'Grow up safely','Contribute to my village',:ambition,:adult)""",
+        id=child,
+        name=resident_name(cfg, child, newborn=True),
+        home=actor["home"],
+        x=site[0],
+        y=site[1],
+        traits=encode(traits),
+        ambition=rng.choice(AMBITIONS),
+        adult=mature,
+    )
+    a, b = sorted((actor["id"], action.target))
+    run.sql("INSERT INTO families VALUES(:run,:child,:a,:b,:tick)", child=child, a=a, b=b, tick=tick)
+    for guardian in (a, b):
+        for item in ("food", "water"):
+            amount = cfg.civic.family_rations_per_guardian
+            change_stock(run, guardian, item, -amount)
+            change_stock(run, child, item, amount)
+    run.sql(
+        "DELETE FROM family_requests WHERE run=:run AND (sender IN (:a,:b) OR recipient IN (:a,:b))", a=a, b=b
+    )
+    run.event(tick, "birth", child, guardians=[a, b], adulthood_tick=mature)
+    return {"child": child}
+
+
+def provision_children(run: Run, tick: int) -> None:
+    """Guardians share spare supplies with dependent children at the daily ration check."""
+    start, _ = run.config.day_window(tick)
+    children = run.sql(
+        """SELECT f.* FROM families f JOIN agents a ON a.run=f.run AND a.id=f.child
+        WHERE f.run=:run AND a.health>0 AND a.adult_tick>:tick AND f.born<:tick ORDER BY f.child""",
+        tick=tick,
+    ).fetchall()
+    for family in children:
+        child = family["child"]
+        stock = holdings(run, child)
+        already_fed = {
+            json.loads(row[0])["resource"]
+            for row in run.sql(
+                """SELECT detail FROM events WHERE run=:run AND actor=:child AND kind='consume'
+                AND tick BETWEEN :start AND :tick""",
+                child=child,
+                start=start,
+                tick=tick,
+            )
+        }
+        for item in ("food", "water"):
+            if stock.get(item) or item in already_fed:
+                continue
+            guardian = run.sql(
+                """SELECT a.id FROM agents a JOIN inventory i ON i.run=a.run AND i.agent=a.id
+                JOIN agents c ON c.run=a.run AND c.id=:child
+                WHERE a.run=:run AND a.id IN (:a,:b) AND a.health>0 AND i.item=:item AND i.quantity>1
+                AND abs(a.x-c.x)+abs(a.y-c.y)<=:reach ORDER BY i.quantity DESC,a.id LIMIT 1""",
+                child=child,
+                a=family["guardian_a"],
+                b=family["guardian_b"],
+                item=item,
+                reach=run.config.rules.interaction_range,
+            ).fetchone()
+            if guardian:
+                change_stock(run, guardian[0], item, -1)
+                change_stock(run, child, item, 1)
+                run.event(tick, "care", guardian[0], child, resource=item)
+                credit_reputation(run, tick, guardian[0], "care")

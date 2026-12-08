@@ -3,8 +3,9 @@
 import csv
 import json
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from statistics import median
 from tempfile import NamedTemporaryFile
 
 import networkx as nx
@@ -14,7 +15,7 @@ from .networks import Networks, network_metrics
 from .persistence import Run
 
 
-def gini(values: list[int]) -> float:
+def gini(values: Sequence[float]) -> float:
     total = sum(values)
     if not total:
         return 0.0
@@ -22,7 +23,26 @@ def gini(values: list[int]) -> float:
     return sum((2 * i - n - 1) * v for i, v in enumerate(sorted(values), 1)) / (n * total)
 
 
-def village_totals(run: Run, tick: int) -> dict:
+def coin_prices(run: Run, tick: int) -> dict[str, float]:
+    """Trailing seven-day median unit prices from completed purchases only."""
+    prices: dict[str, list[float]] = defaultdict(list)
+    for offer, offer_qty, want, want_qty in run.sql(
+        """SELECT p.offer,p.offer_qty,p.want,p.want_qty FROM transfers t
+        JOIN proposals p ON p.run=t.run AND p.id=t.proposal
+        WHERE t.run=:run AND t.item='coin' AND t.tick>:start AND t.tick<=:tick""",
+        start=tick - 7 * run.config.ticks_per_day,
+        tick=tick,
+    ):
+        item, price = (want, offer_qty / want_qty) if offer == "coin" else (offer, want_qty / offer_qty)
+        prices[item].append(price)
+    return {item: median(samples) for item, samples in prices.items()}
+
+
+def market_wealth(inventory: dict[str, int], prices: dict[str, float]) -> float:
+    return inventory.get("coin", 0) + sum(inventory.get(item, 0) * price for item, price in prices.items())
+
+
+def village_totals(run: Run, tick: int, prices: dict[str, float] | None = None) -> dict:
     """Current living inventories and flows over the trailing simulated day."""
     totals: dict[str, dict] = {
         v: {
@@ -42,7 +62,9 @@ def village_totals(run: Run, tick: int) -> dict:
     for row in run.sql("""SELECT a.id,a.home,i.item,i.quantity FROM agents a LEFT JOIN inventory i
             ON i.run=a.run AND i.agent=a.id WHERE a.run=:run AND a.health>0"""):
         village = row["home"]
-        wealth[village][row["id"]] = wealth[village].get(row["id"], 0) + (row["quantity"] or 0)
+        wealth[village][row["id"]] = wealth[village].get(row["id"], 0) + (
+            (row["quantity"] or 0) if row["item"] != "coin" else 0
+        )
         if row["item"]:
             stock = totals[village]["inventory"]
             stock[row["item"]] = stock.get(row["item"], 0) + row["quantity"]
@@ -68,15 +90,65 @@ def village_totals(run: Run, tick: int) -> dict:
             group["cooperation"] += 1
             group["gifts"] += kind == "give"
     for r in run.sql(
-        """SELECT a.home,count(DISTINCT t.proposal),sum(t.quantity),
-            sum(CASE WHEN a.home != b.home THEN t.quantity ELSE 0 END)
+        """SELECT a.home,count(DISTINCT t.proposal),sum(CASE WHEN t.item!='coin' THEN t.quantity ELSE 0 END),
+            sum(CASE WHEN a.home != b.home AND t.item!='coin' THEN t.quantity ELSE 0 END)
             FROM transfers t JOIN agents a ON t.run=a.run AND t.sender=a.id
             JOIN agents b ON t.run=b.run AND t.recipient=b.id WHERE t.run=:run
             AND t.proposal IS NOT NULL AND t.tick>:start AND t.tick<=:end GROUP BY a.home""",
         **window,
     ):
         totals[r[0]].update(trades=r[1], volume=r[2], cross_volume=r[3])
+    if run.config.civic_economy:
+        _civic_totals(run, tick, totals, coin_prices(run, tick) if prices is None else prices)
     return totals
+
+
+def _civic_totals(run: Run, tick: int, totals: dict, prices: dict[str, float]) -> None:
+    founding = run.config.population_per_village
+    demography = {
+        home: (children, births, founders, reputation)
+        for home, children, births, founders, reputation in run.sql(
+            """SELECT a.home,sum(a.health>0 AND a.adult_tick>:tick),
+            sum(coalesce(f.born>:start AND f.born<=:tick,0)),sum(a.health>0 AND f.child IS NULL),
+            avg(CASE WHEN a.health>0 THEN a.reputation END)
+            FROM agents a LEFT JOIN families f ON f.run=a.run AND f.child=a.id
+            WHERE a.run=:run GROUP BY a.home""",
+            tick=tick,
+            start=tick - run.config.ticks_per_day,
+        )
+    }
+    balances: dict[str, list[int]] = defaultdict(list)
+    for home, cash in run.sql(
+        """SELECT a.home,coalesce(i.quantity,0) FROM agents a LEFT JOIN inventory i
+        ON i.run=a.run AND i.agent=a.id AND i.item='coin' WHERE a.run=:run AND a.health>0"""
+    ):
+        balances[home].append(cash)
+    sales = dict(
+        run.sql(
+            """SELECT a.home,sum(t.quantity) FROM transfers t JOIN agents a ON a.run=t.run AND a.id=t.sender
+        WHERE t.run=:run AND t.item='coin' AND t.proposal IS NOT NULL AND t.tick>:start AND t.tick<=:tick
+        GROUP BY a.home""",
+            tick=tick,
+            start=tick - run.config.ticks_per_day,
+        )
+    )
+    for home, stats in totals.items():
+        children, births, founders, reputation = demography.get(home, (0, 0, 0, None))
+        inventory = stats["inventory"]
+        stats.update(
+            children=children,
+            births=births,
+            population_change=stats["population"] - founding,
+            founder_survival=founders / founding,
+            cash=inventory.get("coin", 0),
+            market_wealth=market_wealth(inventory, prices),
+            unpriced_goods=sum(
+                qty for item, qty in inventory.items() if item != "coin" and item not in prices
+            ),
+            cash_gini=gini(balances[home]) if balances[home] else None,
+            coin_spending=sales.get(home, 0),
+            reputation=reputation,
+        )
 
 
 def village_day(run: Run, tick: int, graphs: Networks, report: dict) -> dict:
@@ -141,7 +213,7 @@ def summarize(run: Run, tick: int, graphs: Networks | None = None) -> dict:
         for a, volumes in per_agent.items()
     }
     trade = run.sql(
-        """SELECT count(DISTINCT t.proposal),coalesce(sum(t.quantity),0),
+        """SELECT count(DISTINCT t.proposal),coalesce(sum(CASE WHEN t.item!='coin' THEN t.quantity ELSE 0 END),0),
               count(DISTINCT CASE WHEN a.home<>b.home THEN t.proposal END) FROM transfers t
               JOIN agents a ON a.run=t.run AND a.id=t.sender JOIN agents b ON b.run=t.run AND b.id=t.recipient
               WHERE t.run=:run AND t.proposal IS NOT NULL AND t.tick>:start AND t.tick<=:tick""",
@@ -151,7 +223,7 @@ def summarize(run: Run, tick: int, graphs: Networks | None = None) -> dict:
     wealth = [
         r[0]
         for r in run.sql("""SELECT coalesce(sum(i.quantity),0) FROM agents a LEFT JOIN inventory i
-             ON a.run=i.run AND a.id=i.agent WHERE a.run=:run AND a.health>0 GROUP BY a.id""")
+             ON a.run=i.run AND a.id=i.agent AND i.item!='coin' WHERE a.run=:run AND a.health>0 GROUP BY a.id""")
     ]
     usage = run.sql(
         """SELECT count(*),coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),
@@ -160,11 +232,14 @@ def summarize(run: Run, tick: int, graphs: Networks | None = None) -> dict:
         tick=tick,
     ).fetchone()
     graphs = graphs or Networks.from_run(run)
+    surviving_founders = run.sql(
+        "SELECT count(*) FROM agents WHERE run=:run AND health>0 AND adult_tick=0"
+    ).fetchone()[0]
     return {
         "day": tick // run.config.ticks_per_day,
         "tick": tick,
         "population": population,
-        "survival_rate": sum(population.values()) / (2 * run.config.population_per_village),
+        "survival_rate": surviving_founders / (2 * run.config.population_per_village),
         "deaths": activity["death"],
         "production": dict(production),
         "production_by_region": {v: dict(counts) for v, counts in regional_harvest.items()},
@@ -201,7 +276,7 @@ def export_results(run: Run, path: Path) -> None:
     """Stream JSON arrays so long runs do not need to fit in memory."""
     path.parent.mkdir(parents=True, exist_ok=True)
     queries = {
-        "agents": "SELECT id,name,home,x,y,traits,health,hunger,thirst,energy,short_goal,long_goal,ambition,ticks_without_food,ticks_without_water FROM agents WHERE run=:run ORDER BY id",
+        "agents": "SELECT id,name,home,x,y,traits,health,hunger,thirst,energy,short_goal,long_goal,ambition,ticks_without_food,ticks_without_water,adult_tick,reputation FROM agents WHERE run=:run ORDER BY id",
         "inventory": "SELECT agent,item,quantity FROM inventory WHERE run=:run AND quantity>0 ORDER BY agent,item",
         "proposals": "SELECT id,tick,sender,recipient,kind,status,offer,offer_qty,want,want_qty,terms FROM proposals WHERE run=:run ORDER BY id",
         "transfers": "SELECT tick,sender,recipient,item,quantity,proposal FROM transfers WHERE run=:run ORDER BY tick,sender,recipient",
@@ -212,6 +287,8 @@ def export_results(run: Run, path: Path) -> None:
         "relationships": "SELECT source,target,trust,interactions,cooperation,last_tick FROM relationships WHERE run=:run ORDER BY source,target",
         "structures": "SELECT x,y,kind,builder,tick FROM structures WHERE run=:run ORDER BY x,y,kind",
         "shelter_residents": "SELECT agent,x,y,invitee FROM shelter_residents WHERE run=:run ORDER BY agent",
+        "families": "SELECT child,guardian_a,guardian_b,born FROM families WHERE run=:run ORDER BY child",
+        "reputation_credits": "SELECT agent,day,kind,tick FROM reputation_credits WHERE run=:run ORDER BY tick,agent,kind",
         "daily_metrics": "SELECT tick,report FROM metrics WHERE run=:run ORDER BY tick",
         "village_history": "SELECT tick,report FROM village_history WHERE run=:run ORDER BY tick",
         "events": "SELECT tick,actor,target,kind,detail FROM events WHERE run=:run ORDER BY id",
@@ -227,6 +304,8 @@ def export_results(run: Run, path: Path) -> None:
                 "completed_ticks": run.tick,
                 "config": run.config.model_dump(mode="json"),
             }
+            if run.config.civic_economy:
+                header["market_prices"] = coin_prices(run, run.tick)
             output.write(json.dumps(header)[:-1])
             for name, sql in queries.items():
                 output.write(f',"{name}":[')

@@ -148,7 +148,7 @@ class WorldScreen:
         self._feed(c, v)
         side = pg.Rect(left.right + 12, rect.y, sidebar, rect.h)
         if v.selected in v.residents:
-            self._resident(c, side, v.residents[v.selected])
+            self._resident(c, side, v.residents[v.selected], v.name(v.selected))
         else:
             self._sidebar(c, side, v)
         if self.map_rect.collidepoint(c.mouse) and not self.drag and not self.mini_rect.collidepoint(c.mouse):
@@ -330,7 +330,7 @@ class WorldScreen:
         if not self.feed_rows:
             c.text("No matching events in the recent ledger.", r.x + 16, r.y + 50, 14, MUTED)
 
-    def _resident(self, c: Canvas, r: pg.Rect, agent: dict) -> None:
+    def _resident(self, c: Canvas, r: pg.Rect, agent: dict, name: str) -> None:
         c.panel(r)
         x, y, w = r.x + 15, r.y + 14, r.w - 30
         c.label("Selected resident", x, y + 6)
@@ -340,7 +340,7 @@ class WorldScreen:
         c.panel(portrait, DEEP)
         sprite = resident_art(agent["id"], agent["home"], 52)
         c.s.blit(sprite, sprite.get_rect(center=portrait.center))
-        c.text(agent["name"], x + 62, y, 21, TEXT, "serif", width=w - 62)
+        c.text(name, x + 62, y, 21, TEXT, "serif", width=w - 62)
         c.text(f"{agent['home']} · {agent['x']}, {agent['y']}", x + 62, y + 31, 14, VILLAGE[agent["home"]])
         y += 73
         for label, color in (("health", GREEN), ("hunger", GOLD), ("thirst", BLUE), ("energy", "#B59CC7")):
@@ -402,13 +402,14 @@ class WorldScreen:
             y += 29
             stock = stats["inventory"]
             c.text("Inventory", x, y, 14, MUTED)
-            c.text(f"{sum(stock.values())} units", x + w // 2, y, 14, TEXT, "bold")
+            goods = {item: n for item, n in stock.items() if item != "coin"}
+            c.text(f"{sum(goods.values())} units", x + w // 2, y, 14, TEXT, "bold")
             y += 22
             c.text(f"Food  {stock.get('food', 0)}     Water  {stock.get('water', 0)}", x, y, 14)
             y += 22
-            total = sum(stock.values())
+            total = sum(goods.values())
             start = float(x)
-            for item, n in sorted(stock.items()):
+            for item, n in sorted(goods.items()):
                 end = start + w * n / max(1, total)
                 pg.draw.rect(
                     c.s,
@@ -426,6 +427,16 @@ class WorldScreen:
                 width=w,
             )
             y += 30
+            if "cash" in stats:
+                c.text(
+                    f"{stats['cash']} coins   ·   {stats['children']} children   ·   {stats['births']} recent births",
+                    x,
+                    y - 8,
+                    13,
+                    color,
+                    width=w,
+                )
+                y += 14
             c.rule(x, y, w)
             y += 14
         c.text("Flows over the last simulated day", x, y, 12, MUTED)
