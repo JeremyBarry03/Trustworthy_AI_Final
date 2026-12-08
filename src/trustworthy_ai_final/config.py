@@ -108,6 +108,8 @@ class SocialRules(Settings):
 class CivicRules(Settings):
     starting_coins: Capacity = 12
     distinct_child_names: bool = True
+    distinct_ambitions: bool = True
+    birth_reputation: bool = True
     childhood_days: PositiveInt = 7
     family_rations_per_guardian: PositiveInt = 2
     family_trust: float = Field(0.05, ge=0, le=1)

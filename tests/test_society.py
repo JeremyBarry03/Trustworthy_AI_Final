@@ -46,7 +46,15 @@ def test_world_has_complementary_resource_totals_and_matched_cohorts(tmp_path: P
             assert totals["Greylock", resource] > totals.get(("Buryport", resource), 0)
         assert ("Buryport", "iron") not in totals
         assert totals["Buryport", "food"] > 5 * totals["Greylock", "food"]
-        assert len({row[0] for row in run.sql("SELECT ambition FROM agents WHERE run=:run")}) == 6
+        for home in ("Buryport", "Greylock"):
+            goals = {
+                goal
+                for (goal,) in run.sql("SELECT ambition FROM agents WHERE run=:run AND home=:home", home=home)
+            }
+            assert len(goals) == 9
+            assert all(
+                any(word in goal for goal in goals) for word in ("coin", "friends", "reputation", "family")
+            )
 
 
 def test_memories_information_and_geography_are_private(run: Run) -> None:

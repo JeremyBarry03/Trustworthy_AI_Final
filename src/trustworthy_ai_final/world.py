@@ -107,6 +107,27 @@ AMBITIONS = (
     "Help neighbors through shortages",
 )
 
+FAMILY_AMBITION = "Start a family with a trusted neighbor and keep our children well supplied"
+CIVIC_AMBITIONS = (
+    "Build up my coin savings",
+    "Make close friends",
+    "Earn a strong public reputation",
+    FAMILY_AMBITION,
+    "Build gardens and shelters",
+    "Become a skilled craftsperson and supply useful tools",
+    "Explore resources and routes",
+    "Keep a reserve of food and water",
+    "Connect the villages by trading goods that are scarce on the other side",
+)
+
+
+def resident_ambitions(cfg: Config) -> tuple[str, ...]:
+    if not (cfg.civic_economy and cfg.civic.distinct_ambitions):
+        return AMBITIONS
+    if cfg.household_economy:
+        return CIVIC_AMBITIONS
+    return tuple(goal for goal in CIVIC_AMBITIONS if goal != FAMILY_AMBITION)
+
 
 def resident_name(cfg: Config, agent: int, *, newborn: bool = False) -> str:
     if not cfg.named_agents:
@@ -155,7 +176,8 @@ def populate(run: "Run") -> None:
         }
         for _ in range(cfg.population_per_village)
     ]
-    ambitions = [AMBITIONS[i % len(AMBITIONS)] for i in range(cfg.population_per_village)]
+    choices = resident_ambitions(cfg)
+    ambitions = [choices[i % len(choices)] for i in range(cfg.population_per_village)]
     ambition_rng = random.Random(f"{cfg.seed}:ambitions")
     for group, (village, center) in enumerate(zip(VILLAGES, centers, strict=True)):
         rng.shuffle(cohort)

@@ -161,14 +161,19 @@ class Cognition:
                 "Village goals: keep residents healthy, grow through well-provisioned voluntary families, "
                 "and build wealth by producing goods and making useful trades. Coins are transferable using "
                 "propose_trade or give; negotiate prices from recent_trades and keep barter available. "
+                "When immediate needs are covered, plan a concrete action toward your own ambition. "
                 "Public reputation reflects completed trades, useful work and help. Consider it alongside "
                 "personal trust when choosing collaborators. "
                 "Invite an eligible neighbor with invite_family(target); accept with accept_family(target) "
                 "using the inviter's ID. Guardians need mutual trust, a shelter and spare food/water. "
-                "Children need supplies, cannot act until adulthood, and do not have to be raised.\n"
+                "Children need supplies and cannot act until adulthood. Starting a family is optional. "
                 if cfg.civic_economy
                 else ""
             )
+            if cfg.civic_economy and cfg.household_economy and cfg.civic.birth_reputation:
+                civic += "When a child is born, each guardian earns one public reputation point. "
+            if civic:
+                civic = civic.rstrip() + "\n"
             return INSTRUCTIONS + housing + civic + encode(context)
 
         prompt = render()

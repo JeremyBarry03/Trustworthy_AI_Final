@@ -22,6 +22,7 @@ from trustworthy_ai_final.ui.snapshot import Atlas, capture
 from trustworthy_ai_final.ui.theme import Canvas
 from trustworthy_ai_final.ui.view import View
 from trustworthy_ai_final.ui.worker import Reply as WorkerReply
+from trustworthy_ai_final.world import CIVIC_AMBITIONS
 
 
 def test_coin_trades_conserve_money_and_value_only_completed_sales(tmp_path: Path) -> None:
@@ -131,10 +132,15 @@ def test_voluntary_family_birth_adulthood_and_replay(tmp_path: Path) -> None:
         engine = Simulation(run, Cooperative())
         asyncio.run(engine.advance(3))
         assert run.sql("SELECT count(*) FROM families WHERE run=:run").fetchone()[0] == 0
+        prior = dict(run.sql("SELECT id,reputation FROM agents WHERE run=:run"))
         asyncio.run(engine.advance(3))
         family = run.sql("SELECT child,guardian_a,guardian_b,born FROM families WHERE run=:run").fetchone()
         assert tuple(family) == (5, 1, 2, 4)
         family_view = View(capture(run, Atlas.read(run)), selected=5)
+        assert family_view.residents[1]["reputation"] == prior[1] + 1
+        assert family_view.residents[2]["reputation"] == prior[2] + 1
+        assert family_view.residents[5]["reputation"] == 0
+        assert family_view.residents[5]["ambition"] in CIVIC_AMBITIONS
         assert family_view.name(5) == "Juniper (child)"
         assert (
             family_view.residents[5]["home"]

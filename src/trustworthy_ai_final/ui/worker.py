@@ -159,7 +159,14 @@ class Worker:
                 provider = choice or None
                 if mode not in ("baseline", "llm") or condition not in CONDITIONS:
                     raise ValueError("Unknown experiment settings")
-                config = (self.run.config if self.run else config).model_copy(update={"mode": mode})
+                base = self.run.config if self.run else config
+                civic = base.civic.model_copy(
+                    update={
+                        "distinct_ambitions": config.civic.distinct_ambitions,
+                        "birth_reputation": config.civic.birth_reputation,
+                    }
+                )
+                config = base.model_copy(update={"mode": mode, "civic": civic})
             if config.mode == "llm" and not (command == "confirmed_initial" and args.reset):
                 if provider is not None and provider not in LLM_PROVIDER_NAMES:
                     raise ValueError("Unknown LLM provider")

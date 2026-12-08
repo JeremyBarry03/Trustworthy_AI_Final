@@ -8,7 +8,7 @@ from .actions import Family
 from .config import RESIDENT_ID_LIMIT, TRAITS
 from .economy import Rejected, change_stock, holdings, local_partner
 from .persistence import Run, encode
-from .world import AMBITIONS, resident_name
+from .world import resident_ambitions, resident_name
 
 REPUTATION_ACTIONS = {"accept_trade", "build", "tend_garden"}
 
@@ -156,7 +156,7 @@ def family_action(run: Run, tick: int, actor: sqlite3.Row, action: Family) -> di
         x=site[0],
         y=site[1],
         traits=encode(traits),
-        ambition=rng.choice(AMBITIONS),
+        ambition=rng.choice(resident_ambitions(cfg)),
         adult=mature,
     )
     a, b = sorted((actor["id"], action.target))
@@ -170,6 +170,9 @@ def family_action(run: Run, tick: int, actor: sqlite3.Row, action: Family) -> di
         "DELETE FROM family_requests WHERE run=:run AND (sender IN (:a,:b) OR recipient IN (:a,:b))", a=a, b=b
     )
     run.event(tick, "birth", child, guardians=[a, b], adulthood_tick=mature)
+    if cfg.civic.birth_reputation:
+        credit_reputation(run, tick, a, "birth")
+        credit_reputation(run, tick, b, "birth")
     return {"child": child}
 
 
