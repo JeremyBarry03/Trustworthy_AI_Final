@@ -12,7 +12,7 @@ from .civic import family_options
 from .economy import holdings
 from .households import SHARING_TRUST
 from .persistence import Run, encode
-from .world import available
+from .world import MATERIAL_DEPOSITS, available
 
 
 class TileView(BaseModel):
@@ -76,9 +76,11 @@ class MeetingView(BaseModel):
     topic: str
     x: int
     y: int
+    start_tick: int
     end_tick: int
     joined: bool
     attendees: list[int]
+    spoke: bool = False
 
 
 class Observation(BaseModel):
@@ -105,13 +107,17 @@ class Observation(BaseModel):
     reflect: bool
     recent_failure: str | None = None
     ambition: str | None = None
+    secondary_ambition: str | None = None
     ticks_without_food: int | None = None
     ticks_without_water: int | None = None
     shared_geography: SharedGeography | None = None
     meetings: list[MeetingView] = []
+    hosted_recently: bool = False
+    jobs: list[dict] = []
     recent_trades: list[dict] = []
     housing: dict | None = None
     ration_deficit: dict[str, int] | None = None
+    rations_due: list[str] | None = None
     civic: dict | None = None
 
 
@@ -276,18 +282,33 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
             if cfg.societal_focus is None
             else None,
         )
+        if geography.regional_goods and cfg.expanded_world:
+            for village in geography.regional_goods:
+                known_materials = {
+                    item
+                    for (home, _), deposits in MATERIAL_DEPOSITS.items()
+                    if home == village
+                    for item, _, _ in deposits
+                }
+                geography.regional_goods[village].extend(sorted(known_materials))
     meetings = []
     if cfg.communication:
         for meeting in run.sql(
-            """SELECT id,organizer,topic,x,y,end_tick FROM meetings WHERE run=:run
-            AND start_tick<:tick AND end_tick>:tick AND abs(x-:x)+abs(y-:y)<=:reach
-            AND (:access OR (x<:mid)=(:x<:mid)) ORDER BY end_tick,id LIMIT 12""",
+            """SELECT m.id,m.organizer,m.topic,m.x,m.y,m.start_tick,m.end_tick,
+            EXISTS(SELECT 1 FROM meeting_messages s WHERE s.run=m.run AND s.meeting=m.id
+                   AND s.sender=:agent) AS spoke
+            FROM meetings m JOIN tiles t USING(run,x,y) WHERE m.run=:run AND m.end_tick>:tick
+            AND ((m.start_tick<=:tick AND abs(m.x-:x)+abs(m.y-:y)<=:reach)
+                 OR (m.start_tick>:tick AND t.village=:region))
+            AND (:access OR (m.x<:mid)=(:x<:mid)) ORDER BY m.start_tick,m.id LIMIT 12""",
             tick=tick,
             x=x,
             y=y,
             reach=cfg.rules.interaction_range,
             access=cfg.cross_village_access,
             mid=cfg.width // 2,
+            region=tiles[x, y].region,
+            agent=agent,
         ):
             attendees = [
                 r[0]
@@ -296,7 +317,45 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
                     meeting=meeting["id"],
                 )
             ]
-            meetings.append(MeetingView(**dict(meeting), joined=agent in attendees, attendees=attendees))
+            active_attendees = attendees if meeting["start_tick"] <= tick else []
+            meetings.append(
+                MeetingView(**dict(meeting), joined=agent in active_attendees, attendees=active_attendees)
+            )
+    jobs = []
+    if cfg.civic_economy:
+        jobs = [
+            dict(job)
+            for job in run.sql(
+                """SELECT j.id,j.sponsor,j.worker,j.structure,j.item,j.quantity,j.x,j.y,j.reward,j.expires_tick
+                FROM jobs j JOIN tiles t USING(run,x,y)
+                JOIN agents s ON s.run=j.run AND s.id=j.sponsor
+                WHERE j.run=:run AND j.expires_tick>:tick AND s.health>0
+                AND ((j.status='open' AND (t.village=:region OR j.sponsor=:agent)) OR
+                     (j.status='accepted' AND :agent IN (j.sponsor,j.worker)))
+                ORDER BY j.worker IS NOT :agent,j.sponsor IS NOT :agent,j.expires_tick,j.id LIMIT 8""",
+                tick=tick,
+                region=tiles[x, y].region,
+                agent=agent,
+            )
+        ]
+    rations_due = None
+    if cfg.mode == "llm" and cfg.household_economy:
+        start, _ = cfg.day_window(tick)
+        consumed = {
+            item
+            for (item,) in run.sql(
+                """SELECT json_extract(detail,'$.resource') FROM events WHERE run=:run AND kind='consume'
+                AND actor=:agent AND tick>=:start AND tick<:tick""",
+                agent=agent,
+                start=start,
+                tick=tick,
+            )
+        }
+        rations_due = [
+            item
+            for item, needed in (("food", cfg.rules.hunger_per_tick), ("water", cfg.rules.thirst_per_tick))
+            if needed and item not in consumed
+        ]
     return Observation(
         tick=tick,
         agent=agent,
@@ -336,7 +395,9 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
         ration_deficit={"food": row["food_deficit"], "water": row["water_deficit"]}
         if cfg.household_economy
         else None,
+        rations_due=rations_due,
         ambition=row["ambition"],
+        secondary_ambition=row["secondary_ambition"],
         ticks_without_food=row["ticks_without_food"]
         if cfg.societal_focus is None and not cfg.household_economy
         else None,
@@ -345,6 +406,17 @@ def observe(run: Run, agent: int, tick: int) -> Observation:
         else None,
         shared_geography=geography,
         meetings=meetings,
+        hosted_recently=bool(
+            run.sql(
+                """SELECT 1 FROM meetings WHERE run=:run AND organizer=:agent
+                AND start_tick>:cutoff LIMIT 1""",
+                agent=agent,
+                cutoff=tick - cfg.ticks_per_day,
+            ).fetchone()
+        )
+        if cfg.mode == "llm" and cfg.communication
+        else False,
+        jobs=jobs,
         civic=_civic_view(run, row, tick, neighbors) if cfg.civic_economy else None,
     )
 

@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 import networkx as nx
 
 from .config import VILLAGES
+from .jobs import job_escrow
 from .networks import Networks, network_metrics
 from .persistence import Run
 
@@ -23,7 +24,7 @@ def gini(values: Sequence[float]) -> float:
     return sum((2 * i - n - 1) * v for i, v in enumerate(sorted(values), 1)) / (n * total)
 
 
-def coin_prices(run: Run, tick: int) -> dict[str, float]:
+def coin_prices(run: Run, tick: int, *, minimum_observations: int = 1) -> dict[str, float]:
     """Trailing seven-day median unit prices from completed purchases only."""
     prices: dict[str, list[float]] = defaultdict(list)
     for offer, offer_qty, want, want_qty in run.sql(
@@ -35,7 +36,14 @@ def coin_prices(run: Run, tick: int) -> dict[str, float]:
     ):
         item, price = (want, offer_qty / want_qty) if offer == "coin" else (offer, want_qty / offer_qty)
         prices[item].append(price)
-    return {item: median(samples) for item, samples in prices.items()}
+    for item, quantity, reward in run.sql(
+        """SELECT item,quantity,reward FROM jobs WHERE run=:run AND status='completed'
+        AND item IS NOT NULL AND closed_tick>:start AND closed_tick<=:tick""",
+        start=tick - 7 * run.config.ticks_per_day,
+        tick=tick,
+    ):
+        prices[item].append(reward / quantity)
+    return {item: median(samples) for item, samples in prices.items() if len(samples) >= minimum_observations}
 
 
 def market_wealth(inventory: dict[str, int], prices: dict[str, float]) -> float:
@@ -105,6 +113,11 @@ def village_totals(run: Run, tick: int, prices: dict[str, float] | None = None) 
 
 def _civic_totals(run: Run, tick: int, totals: dict, prices: dict[str, float]) -> None:
     founding = run.config.population_per_village
+    escrow = job_escrow(run)
+    escrow_by_village: Counter[str] = Counter()
+    if escrow:
+        for agent, home in run.sql("SELECT id,home FROM agents WHERE run=:run AND health>0"):
+            escrow_by_village[home] += escrow.get(agent, 0)
     demography = {
         home: (children, births, founders, reputation)
         for home, children, births, founders, reputation in run.sql(
@@ -125,9 +138,13 @@ def _civic_totals(run: Run, tick: int, totals: dict, prices: dict[str, float]) -
         balances[home].append(cash)
     sales = dict(
         run.sql(
-            """SELECT a.home,sum(t.quantity) FROM transfers t JOIN agents a ON a.run=t.run AND a.id=t.sender
-        WHERE t.run=:run AND t.item='coin' AND t.proposal IS NOT NULL AND t.tick>:start AND t.tick<=:tick
-        GROUP BY a.home""",
+            """SELECT a.home,sum(p.coins) FROM (
+                SELECT sender,quantity AS coins FROM transfers WHERE run=:run AND item='coin'
+                AND proposal IS NOT NULL AND tick>:start AND tick<=:tick
+                UNION ALL
+                SELECT sponsor,reward FROM jobs WHERE run=:run AND status='completed' AND item IS NOT NULL
+                AND closed_tick>:start AND closed_tick<=:tick
+            ) p JOIN agents a ON a.run=:run AND a.id=p.sender GROUP BY a.home""",
             tick=tick,
             start=tick - run.config.ticks_per_day,
         )
@@ -141,7 +158,7 @@ def _civic_totals(run: Run, tick: int, totals: dict, prices: dict[str, float]) -
             population_change=stats["population"] - founding,
             founder_survival=founders / founding,
             cash=inventory.get("coin", 0),
-            market_wealth=market_wealth(inventory, prices),
+            market_wealth=market_wealth(inventory, prices) + escrow_by_village[home],
             unpriced_goods=sum(
                 qty for item, qty in inventory.items() if item != "coin" and item not in prices
             ),
@@ -276,19 +293,25 @@ def export_results(run: Run, path: Path) -> None:
     """Stream JSON arrays so long runs do not need to fit in memory."""
     path.parent.mkdir(parents=True, exist_ok=True)
     queries = {
-        "agents": "SELECT id,name,home,x,y,traits,health,hunger,thirst,energy,short_goal,long_goal,ambition,ticks_without_food,ticks_without_water,adult_tick,reputation FROM agents WHERE run=:run ORDER BY id",
+        "agents": """SELECT id,name,home,x,y,traits,health,hunger,thirst,energy,short_goal,long_goal,
+            ambition,secondary_ambition,ticks_without_food,ticks_without_water,adult_tick,reputation
+            FROM agents WHERE run=:run ORDER BY id""",
         "inventory": "SELECT agent,item,quantity FROM inventory WHERE run=:run AND quantity>0 ORDER BY agent,item",
         "proposals": "SELECT id,tick,sender,recipient,kind,status,offer,offer_qty,want,want_qty,terms FROM proposals WHERE run=:run ORDER BY id",
         "transfers": "SELECT tick,sender,recipient,item,quantity,proposal FROM transfers WHERE run=:run ORDER BY tick,sender,recipient",
         "messages": "SELECT id,tick,sender,recipient,text FROM messages WHERE run=:run ORDER BY id",
         "meetings": "SELECT id,organizer,topic,x,y,start_tick,end_tick FROM meetings WHERE run=:run ORDER BY start_tick,id",
         "meeting_attendance": "SELECT meeting,agent,joined FROM meeting_attendance WHERE run=:run ORDER BY meeting,agent",
+        "jobs": """SELECT id,sponsor,worker,structure,item,quantity,x,y,reward,posted_tick,expires_tick,status,closed_tick
+            FROM jobs WHERE run=:run ORDER BY id""",
         "meeting_messages": "SELECT meeting,tick,sender,recipient,text FROM meeting_messages WHERE run=:run ORDER BY tick,meeting,sender,recipient",
         "relationships": "SELECT source,target,trust,interactions,cooperation,last_tick FROM relationships WHERE run=:run ORDER BY source,target",
         "structures": "SELECT x,y,kind,builder,tick FROM structures WHERE run=:run ORDER BY x,y,kind",
         "shelter_residents": "SELECT agent,x,y,invitee FROM shelter_residents WHERE run=:run ORDER BY agent",
         "families": "SELECT child,guardian_a,guardian_b,born FROM families WHERE run=:run ORDER BY child",
-        "reputation_credits": "SELECT agent,day,kind,tick FROM reputation_credits WHERE run=:run ORDER BY tick,agent,kind",
+        "reputation_credits": "SELECT agent,day,kind,tick,points FROM reputation_credits WHERE run=:run ORDER BY tick,agent,kind",
+        "reputation_penalties": """SELECT agent,tick,kind,reference,points FROM reputation_penalties
+            WHERE run=:run ORDER BY tick,agent,kind,reference""",
         "daily_metrics": "SELECT tick,report FROM metrics WHERE run=:run ORDER BY tick",
         "village_history": "SELECT tick,report FROM village_history WHERE run=:run ORDER BY tick",
         "events": "SELECT tick,actor,target,kind,detail FROM events WHERE run=:run ORDER BY id",

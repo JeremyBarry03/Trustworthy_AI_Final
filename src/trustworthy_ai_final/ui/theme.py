@@ -26,6 +26,9 @@ RESOURCES = {
     "timber": "#AA865F",
     "stone": "#B6B7AE",
     "iron": "#B9806D",
+    "clay": "#D88971",
+    "reeds": "#A5C77F",
+    "copper": "#EC9D58",
 }
 
 

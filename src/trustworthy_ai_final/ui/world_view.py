@@ -23,22 +23,35 @@ from .theme import (
     font,
     wrapped,
 )
-from .view import View, description, event_text
+from .view import View, clock_text, description, event_text
 
 EVENT_GROUPS = {
-    "Exchange": {"give", "accept_trade", "offer_trade", "propose_trade", "reject_trade"},
+    "Exchange": {
+        "give",
+        "accept_trade",
+        "offer_trade",
+        "propose_trade",
+        "reject_trade",
+        "post_job",
+        "post_supply_job",
+        "accept_job",
+        "deliver_job",
+        "job_refunded",
+        "job_reopened",
+    },
     "Messages": {
         "communicate",
         "propose_agreement",
         "accept_agreement",
         "organize_meeting",
+        "schedule_meeting",
         "join_meeting",
         "speak_meeting",
         "leave_meeting",
     },
     "Harvest": {"gather", "consume", "craft", "build"},
     "Travel": {"move"},
-    "Survival": {"rejected", "death", "environmental_shock"},
+    "Survival": {"rejected", "death", "environmental_shock", "harm"},
 }
 EVENT_COLORS = {"Exchange": GOLD, "Messages": BLUE, "Harvest": GREEN, "Travel": MUTED, "Survival": RED}
 
@@ -60,6 +73,7 @@ class WorldScreen:
         self.feed_rect = pg.Rect(0, 0, 0, 0)
         self.feed_scroll = 0
         self.category = "All"
+        self.board = ""
         self.drag: tuple[int, int] | None = None
         self.dragged = False
         self.targets: list[tuple[int, pg.Rect]] = []
@@ -206,9 +220,9 @@ class WorldScreen:
                 for y in range(max(0, -oy // z), min(a.height, (r.h - oy) // z + 1)):
                     for x in range(max(0, -ox // z), min(a.width, (r.w - ox) // z + 1)):
                         index = y * a.width + x
-                        changes = v.values["deposits"].get(str(index), {})
-                        for j, (name, cap) in enumerate(a.tiles[index].deposits):
-                            if changes.get(name, cap) > 0:
+                        deposits = dict(a.tiles[index].deposits) | v.values["deposits"].get(str(index), {})
+                        for j, (name, amount) in enumerate(deposits.items()):
+                            if amount > 0:
                                 marker = (
                                     r.x + ox + x * z + 3 + j * max(3, z // 5),
                                     r.y + oy + (y + 1) * z - 4,
@@ -304,7 +318,7 @@ class WorldScreen:
             )
             if self.overlay:
                 line += "   ·   " + "  ".join(
-                    f"{item} {amounts.get(item, cap)}" for item, cap in tile.deposits
+                    f"{item} {amount}" for item, amount in (dict(tile.deposits) | amounts).items()
                 )
         width = min(r.w - 16, font(13).size(line)[0] + 18)
         box = pg.Rect(r.x + 8, r.bottom - 29, width, 21)
@@ -314,10 +328,32 @@ class WorldScreen:
     def _feed(self, c: Canvas, v: View) -> None:
         r = self.feed_rect
         c.panel(r)
-        c.text("Event ledger", r.x + 14, r.y + 7, 21, TEXT, "serif")
-        c.button(pg.Rect(r.right - 122, r.y + 6, 110, 26), self.category + "  ›", "category")
+        title = {"jobs": "Job board", "meetings": "Meeting calendar", "incidents": "Incident log"}.get(
+            self.board, "Event ledger"
+        )
+        if self.board == "jobs" and (completed := v.values.get("completed_jobs")):
+            title += f" · {completed} completed"
+        c.text(title, r.x + 14, r.y + 7, 21, TEXT, "serif", width=max(1, r.w - 405))
+        c.button(
+            pg.Rect(r.right - 382, r.y + 6, 102, 26),
+            "Incidents",
+            "board/incidents",
+            self.board == "incidents",
+        )
+        c.button(pg.Rect(r.right - 274, r.y + 6, 58, 26), "Jobs", "board/jobs", self.board == "jobs")
+        c.button(
+            pg.Rect(r.right - 210, r.y + 6, 82, 26), "Meetings", "board/meetings", self.board == "meetings"
+        )
+        c.button(
+            pg.Rect(r.right - 122, r.y + 6, 110, 26),
+            "Events" if self.board else self.category + "  ›",
+            "category",
+        )
         c.rule(r.x + 12, r.y + 38, r.w - 24)
         count = max(1, (r.h - 44) // 24)
+        if self.board:
+            self._board(c, v, count)
+            return
         self.feed_scroll = max(0, min(self.feed_scroll, len(self.feed_rows) - count))
         for j, e in enumerate(self.feed_rows[self.feed_scroll : self.feed_scroll + count]):
             y = r.y + 43 + j * 24
@@ -329,6 +365,51 @@ class WorldScreen:
                 c.hit(pg.Rect(r.x, y, r.w, 24), f"agent/{e['actor']}")
         if not self.feed_rows:
             c.text("No matching events in the recent ledger.", r.x + 16, r.y + 50, 14, MUTED)
+
+    def _board(self, c: Canvas, v: View, count: int) -> None:
+        r = self.feed_rect
+        jobs = self.board == "jobs"
+        rows = v.values[self.board]
+        self.feed_scroll = max(0, min(self.feed_scroll, len(rows) - count))
+        for j, row in enumerate(rows[self.feed_scroll : self.feed_scroll + count]):
+            y = r.y + 43 + j * 24
+            if self.board == "incidents":
+                x, site_y = row["detail"]["origin"]
+                clock = clock_text(row["tick"], v.values["ticks_per_day"])
+                witnesses = ", ".join(v.name(i) for i in row["detail"]["witnesses"])
+                line = f"{clock} · {event_text(v, row)} · ({x}, {site_y})"
+                if witnesses:
+                    line += f" · {witnesses}"
+                c.text(line, r.x + 16, y, 14, RED, width=r.w - 32)
+                c.hit(pg.Rect(r.x, y, r.w, 24), f"site/{x}/{site_y}")
+                continue
+            tile = f"({row['x']}, {row['y']})"
+            if jobs:
+                status = v.name(row["worker"]) if row["worker"] else "Open"
+                deadline = clock_text(row["expires_tick"], v.values["ticks_per_day"])
+                work = (
+                    f"Deliver {row['quantity']} {row['item'].replace('_', ' ')}"
+                    if row["item"]
+                    else f"Build {row['structure']}"
+                )
+                line = f"{status} · {row['reward']} coins · {work} {tile}"
+                line += f" · due {deadline}"
+            else:
+                status = (
+                    clock_text(row["start_tick"], v.values["ticks_per_day"])
+                    if row["start_tick"] > v.frame.tick
+                    else "In progress"
+                )
+                line = f"{status} · {tile} · {row['topic']}"
+            c.text(line, r.x + 16, y, 14, TEXT, width=r.w - 32)
+            c.hit(pg.Rect(r.x, y, r.w, 24), f"site/{row['x']}/{row['y']}")
+        if not rows:
+            empty = {
+                "jobs": "No paid jobs currently posted.",
+                "meetings": "No upcoming or active meetings.",
+                "incidents": "No injuries between residents recorded.",
+            }[self.board]
+            c.text(empty, r.x + 16, r.y + 50, 14, MUTED, width=r.w - 32)
 
     def _resident(self, c: Canvas, r: pg.Rect, agent: dict, name: str) -> None:
         c.panel(r)
@@ -473,11 +554,21 @@ class WorldScreen:
             self.follow = not self.follow
         elif key == "profile":
             v.tab = "Agents"
+        elif key.startswith("board/"):
+            self.board = key.removeprefix("board/")
+            self.feed_scroll = 0
+        elif key == "category" and self.board:
+            self.board = ""
+            self.feed_scroll = 0
         elif key == "category":
             categories = ["All", *EVENT_GROUPS]
             self.category = categories[(categories.index(self.category) + 1) % len(categories)]
             self.feed_scroll = 0
             self.feed_rows = self._filtered(v)
+        elif key.startswith("site/"):
+            _, x, y = key.split("/")
+            self.center.update(int(x) + 0.5, int(y) + 0.5)
+            self.follow = False
         elif key.startswith("agent/"):
             v.selected = int(key.split("/")[1])
             self.focus_requested = True

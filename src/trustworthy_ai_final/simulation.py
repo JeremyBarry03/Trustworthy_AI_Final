@@ -10,6 +10,7 @@ from pydantic import TypeAdapter
 from .actions import Action, Consume, Plan, Simple
 from .analytics import summarize, village_day
 from .baseline import Decision, Policy
+from .jobs import close_stale_jobs
 from .mechanics import execute, metabolize
 from .networks import Networks
 from .observation import Observation, learn, observe
@@ -168,6 +169,7 @@ class Simulation:
                 old=tick - cfg.rules.proposal_lifetime,
             )
             if cfg.civic_economy:
+                close_stale_jobs(run, tick)
                 run.sql(
                     "DELETE FROM family_requests WHERE run=:run AND tick<=:old",
                     old=tick - cfg.rules.proposal_lifetime,

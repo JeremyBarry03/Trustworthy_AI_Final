@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from ..analytics import coin_prices, daily_history, market_wealth, village_totals
+from ..jobs import job_escrow
 from ..networks import Networks
 from ..persistence import Run
 from ..world import available
@@ -99,7 +100,7 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
     def rows(query: str, **params: object) -> list[dict]:
         return [dict(r) for r in run.sql(query, **params)]
 
-    agents = rows("""SELECT id,name,home,x,y,health,hunger,thirst,energy,short_goal,long_goal,traits,plan,ambition,
+    agents = rows("""SELECT id,name,home,x,y,health,hunger,thirst,energy,short_goal,long_goal,traits,plan,ambition,secondary_ambition,
                      food_deficit,water_deficit,adult_tick,reputation
                      FROM agents WHERE run=:run ORDER BY id""")
     for agent in agents:
@@ -115,8 +116,10 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
         by_id[resident]["inventory"][item] = count
     market_prices = coin_prices(run, tick) if run.config.civic_economy else {}
     if run.config.civic_economy:
+        escrow = job_escrow(run)
         for agent in agents:
-            agent["market_wealth"] = market_wealth(agent["inventory"], market_prices)
+            agent["job_escrow"] = escrow.get(agent["id"], 0)
+            agent["market_wealth"] = market_wealth(agent["inventory"], market_prices) + agent["job_escrow"]
         for family in rows(
             "SELECT child,guardian_a,guardian_b,born FROM families WHERE run=:run ORDER BY born,child"
         ):
@@ -196,17 +199,25 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
     feed = rows(
         "SELECT tick,actor,target,kind,detail FROM events WHERE run=:run ORDER BY tick DESC,id DESC LIMIT 600"
     )
-    for record in feed + interactions:
+    incidents = rows(
+        """SELECT tick,actor,target,kind,detail FROM events WHERE run=:run AND kind='harm'
+        ORDER BY tick DESC,id DESC LIMIT 200"""
+    )
+    for record in feed + interactions + incidents:
         record["detail"] = json.loads(record["detail"])
     changed: dict[int, dict[str, int]] = defaultdict(dict)
     remaining = dict(atlas.capacities)
-    for x, y, item, stock, cap, rate, updated in run.sql("""SELECT x,y,resource,stock,capacity,renewal,updated
-                                         FROM deposits WHERE run=:run AND stock<capacity"""):
+    for x, y, item, stock, cap, rate, updated in run.sql(
+        """SELECT d.x,d.y,d.resource,d.stock,d.capacity,d.renewal,d.updated FROM deposits d
+        WHERE d.run=:run AND (d.stock<d.capacity OR (d.resource='water' AND EXISTS (
+            SELECT 1 FROM structures s WHERE s.run=d.run AND s.x=d.x AND s.y=d.y AND s.kind='well'
+        )))"""
+    ):
         index = y * atlas.width + x
-        changed[index][item] = available(
-            stock, cap, rate, updated, tick, atlas.tiles[index].village, item, run.config
-        )
-        remaining[atlas.tiles[index].village] -= cap - changed[index][item]
+        tile = atlas.tiles[index]
+        changed[index][item] = available(stock, cap, rate, updated, tick, tile.village, item, run.config)
+        original = dict(tile.deposits).get(item, 0)
+        remaining[tile.village] = remaining.get(tile.village, 0) + changed[index][item] - original
     edges = {name: list(graph.edges(data=True)) for name, graph in vars(Networks.from_run(run)).items()}
     recent = rows(
         """SELECT id,tick,sender,recipient FROM messages WHERE run=:run AND tick>:start ORDER BY tick,id""",
@@ -239,9 +250,23 @@ def capture(run: Run, atlas: Atlas, *, source: Run | None = None, history: bytes
         "memories": memories,
         "knowledge": knowledge,
         "feed": feed,
+        "incidents": incidents,
+        "incident_count": run.sql("SELECT count(*) FROM events WHERE run=:run AND kind='harm'").fetchone()[0],
         "deposits": changed,
         "remaining": remaining,
         "structures": rows("SELECT x,y,kind FROM structures WHERE run=:run"),
+        "jobs": rows(
+            """SELECT id,sponsor,worker,structure,item,quantity,x,y,reward,expires_tick,status FROM jobs
+            WHERE run=:run AND status IN ('open','accepted') ORDER BY expires_tick,id"""
+        ),
+        "completed_jobs": run.sql(
+            "SELECT count(*) FROM jobs WHERE run=:run AND status='completed'"
+        ).fetchone()[0],
+        "meetings": rows(
+            """SELECT id,organizer,topic,x,y,start_tick,end_tick FROM meetings
+            WHERE run=:run AND end_tick>:tick ORDER BY start_tick,id""",
+            tick=tick,
+        ),
         "villages": village_totals(run, tick, market_prices),
         "cost": run.sql("SELECT coalesce(sum(estimated_usd),0) FROM usage WHERE run=:run").fetchone()[0],
         "mode": cfg.mode,

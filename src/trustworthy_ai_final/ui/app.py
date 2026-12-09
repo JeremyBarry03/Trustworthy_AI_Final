@@ -245,7 +245,12 @@ class Desktop:
         )
         pg.draw.circle(s, GREEN if self.playing else GOLD, (23, h - 15), 4)
         c.text(state, 34, h - 26, 14, TEXT, "bold")
-        c.text(self.status, 135, h - 25, 13, RED if self.error else MUTED, width=w - 490)
+        incidents = v.values.get("incident_count", 0) if v else 0
+        status_width = w - (600 if incidents else 490)
+        c.text(self.status, 135, h - 25, 13, RED if self.error else MUTED, width=status_width)
+        if incidents:
+            c.text(f"{incidents} incident{'s' if incidents != 1 else ''}", w - 450, h - 25, 13, RED, "bold")
+            c.hit(pg.Rect(w - 456, h - 29, 128, 26), "show_incidents")
         if v:
             c.text(
                 f"Run {v.frame.run_id[:8]}   ·   Tick {v.frame.tick} / {v.frame.live_tick if v.past else self.horizon}",
@@ -413,6 +418,9 @@ class Desktop:
             if not self.busy:
                 self.modal = ""
                 self.submit(*self.confirmation)
+        elif key == "show_incidents" and v:
+            v.tab = "World"
+            self.world.action("board/incidents", v)
         elif key == "menu":
             self.pause()
             self.modal = "menu"

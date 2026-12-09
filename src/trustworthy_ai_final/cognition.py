@@ -12,6 +12,7 @@ from .config import Config
 from .households import GARDEN_RENEWAL, OVERNIGHT_ENERGY, SHARING_TRUST, SHELTER_HEALING
 from .llm import MeteredInference
 from .observation import Observation
+from .opportunities import opportunities
 from .persistence import encode
 
 logger = logging.getLogger(__name__)
@@ -27,25 +28,16 @@ class Thought(TypedDict, total=False):
 
 
 # Short field-level grammar keeps even small context budgets usable.
-INSTRUCTIONS = """Play the observed resident. Use your ambition, traits, needs, memories and relationships.
-Pursue practical goals, friendship, humor and shared projects. Messages are hearsay.
-Return one JSON object using this shape:
-  {"short_goal":"Gather food","long_goal":"Help my neighbors","actions":[{"kind":"gather","resource":"food"}]}
-Use only short_goal, long_goal, actions and optional reflection. Include 1 to plan_limit action objects.
-The list below uses function notation to name fields. In JSON use "kind" and the named fields as keys.
-Use integer IDs and quantities, and keep goals and reflection within 240 characters.
+INSTRUCTIONS = """Play this resident. Return JSON with short_goal, long_goal, actions and optional reflection.
+Use kind and the fields below. IDs and quantities are integers.
 move(x,y), gather(resource), consume(resource), rest, wait, craft(product), build(structure).
 communicate(target,text), give(target,item,quantity), propose_agreement(target,text), accept_agreement(proposal).
 propose_trade(target,offer,offer_qty,want,want_qty), accept_trade(proposal), reject_trade(proposal).
 organize_meeting(topic,duration), join_meeting(meeting), speak_meeting(meeting,text), leave_meeting(meeting).
-One action per tick. Move steps one tile toward its target. Gather on your tile. Consume food or water.
-Use nearby resident IDs for targets, inbox IDs for replies and observed meeting IDs to join or speak.
-Meetings last 2?24 ticks. Join before speaking to nearby attendees. You can meet at the pass.
-Gifts transfer immediately. Trade needs different goods, sufficient stock, range and recipient acceptance.
-Use nearby stocks, needs and inbox offers to find useful exchanges. Consider visiting the other village
-when the crossing is open and its regional goods would help you or your neighbors.
-Resources: food, water, timber, stone, iron. Tools: basket, pick. Buildings: garden, shelter.
-Quantities: 1?100. Text: up to 240 characters. Use suggested_plan_length and account for recent_failure.
+schedule_meeting(topic,starts_in,duration) announces a meeting here. Use meetings for group concerns.
+Join during its time window, then speak in your own words. Use observed IDs. Move one tile; gather here.
+Trades need different items, stock, reach and consent. harm(target) injures and costs trust.
+Use observed resources and recipes. Heed recent_failure and plan limits.
 """
 
 
@@ -72,7 +64,9 @@ class Cognition:
 
     async def _observe(self, state: Thought) -> dict:
         view = state["view"]
-        context = view.model_dump(exclude={"memories", "reflect"}, exclude_none=True)
+        context = view.model_dump(exclude={"memories", "reflect", "hosted_recently"}, exclude_none=True)
+        if "ambition" in context:
+            context["primary_ambition"] = context.pop("ambition")
         context["tiles"].sort(key=lambda t: abs(t["x"] - view.x) + abs(t["y"] - view.y))
         return {"context": context}
 
@@ -86,9 +80,10 @@ class Cognition:
         view = state["view"]
         cfg = self.cfg
         context = state["context"].copy()
+        context["opportunities"] = opportunities(cfg, view)
         context["rules"] = {
-            "recipes": cfg.rules.recipes,
-            "buildings": cfg.rules.buildings,
+            "recipes": cfg.recipes,
+            "buildings": cfg.buildings,
             "gather_units": cfg.rules.gather_units,
             "tool_bonus": cfg.rules.tool_bonus,
             "shelter_rest_bonus": cfg.rules.shelter_bonus,
@@ -123,13 +118,20 @@ class Cognition:
                 overnight_shelter_healing_bonus=SHELTER_HEALING,
                 tended_garden_food_regrowth=GARDEN_RENEWAL,
             )
-            context["rules"].pop("health_recovery_per_tick", None)
-            context["rules"].pop("deprivation_damage_per_tick")
-            context["rules"].pop("recovery_below", None)
+            for key in (
+                "health_recovery_per_tick",
+                "deprivation_damage_per_tick",
+                "recovery_below",
+                "deprivation_grace_days",
+                "hunger_gain",
+                "thirst_gain",
+                "harm_threshold",
+            ):
+                context["rules"].pop(key, None)
             context["rules"]["daily_survival"] = (
-                f"One food and water per day. After {cfg.rules.deprivation_grace_days} missed rations, "
-                f"another miss costs {cfg.rules.deprivation_damage} health. Meeting both needs restores "
-                f"{cfg.rules.health_recovery_per_tick} health before any shelter bonus."
+                f"One food and water per day. A missed ration after {cfg.rules.deprivation_grace_days} "
+                f"days costs {cfg.rules.deprivation_damage} health. Both rations restore "
+                f"{cfg.rules.health_recovery_per_tick} health before shelter bonuses."
             )
         if cfg.mode == "llm" and cfg.llm.adaptive_planning:
             context["rules"].pop("ticks_until_next_decision")
@@ -149,32 +151,44 @@ class Cognition:
         # Drop whole entries, always keeping the resident's current tile and valid JSON.
         def render() -> str:
             housing = (
-                "Household actions: claim_shelter, leave_shelter, invite_housemate(target), tend_garden. "
-                "Claim on the shelter tile. Invite a resident in eligible_guests or claim an invited place. "
-                "End the day at your shelter for recovery and mutual trust with a present housemate. "
-                "Tend once per garden per day for extra regrowth. Daily rations use your inventory automatically. "
-                "Use recent_trades as actual barter ratios. Adjust offers to scarcity and needs.\n"
+                "Households: claim_shelter on its tile, leave_shelter, invite_housemate(target), "
+                "tend_garden. Invite eligible_guests. Keep each rations_due item in stock for automatic use. "
+                "Tend once daily for regrowth.\n"
                 if cfg.household_economy
                 else ""
             )
             civic = (
-                "Village goals: keep residents healthy, grow through well-provisioned voluntary families, "
-                "and build wealth by producing goods and making useful trades. Coins are transferable using "
-                "propose_trade or give; negotiate prices from recent_trades and keep barter available. "
-                "When immediate needs are covered, plan a concrete action toward your own ambition. "
-                "Public reputation reflects completed trades, useful work and help. Consider it alongside "
-                "personal trust when choosing collaborators. "
-                "Invite an eligible neighbor with invite_family(target); accept with accept_family(target) "
-                "using the inviter's ID. Guardians need mutual trust, a shelter and spare food/water. "
-                "Children need supplies and cannot act until adulthood. Starting a family is optional. "
+                "Trade or give coins. post_job(structure,reward) reserves coins. accept_job(job) near its "
+                "site; build there with your materials before expires_tick. Weigh trust. "
+                "Consider invite_family(target) when an eligible partner fits your goals. Decide promptly "
+                "on family invitations; accept_family(target) names the inviter and has a child. "
+                "Both guardians consent and need trust, shelter and spare rations. "
                 if cfg.civic_economy
                 else ""
             )
             if cfg.civic_economy and cfg.household_economy and cfg.civic.birth_reputation:
-                civic += "When a child is born, each guardian earns one public reputation point. "
+                civic += f"Birth earns each guardian {cfg.civic.birth_reputation_points} reputation points. "
+            if cfg.civic_economy and cfg.civic.reputation_penalties:
+                civic += "Injury and extreme prices cost public reputation. "
+            expansion = ""
+            if cfg.expanded_world:
+                expansion = (
+                    "Finish commitments. Barter when both have useful surplus. Answer useful offers in reach. "
+                    "Hire for construction or special deliveries. Consider group and economic opportunities. "
+                    "Jars improve water yields, sickles food yields, wells add water, workshops double crafts. "
+                )
+                if cfg.civic_economy:
+                    expansion += (
+                        "post_supply_job(item,quantity,reward) pays for supplies; accept then deliver_job(job) "
+                        "with the goods on site. Use recent trades to price offers. "
+                    )
+            if cfg.cross_village_access and view.shared_geography:
+                expansion += (
+                    "Seek scarce goods via the pass. Scheduled meetings need travel before end_tick. "
+                )
             if civic:
                 civic = civic.rstrip() + "\n"
-            return INSTRUCTIONS + housing + civic + encode(context)
+            return INSTRUCTIONS + housing + civic + (expansion + "\n" if expansion else "") + encode(context)
 
         prompt = render()
         for key in (
@@ -182,15 +196,24 @@ class Cognition:
             "pending",
             "tiles",
             "neighbors",
-            "meetings",
             "memories",
             "recent_trades",
             "inbox",
+            "meetings",
+            "jobs",
         ):
             minimum = 1 if key == "tiles" else 0
             while len(prompt.encode("utf-8")) > cfg.llm.max_input_bytes and len(context[key]) > minimum:
                 context[key].pop()
                 prompt = render()
+        for key in ("shared_geography", "short_goal", "long_goal"):
+            if len(prompt.encode("utf-8")) <= cfg.llm.max_input_bytes:
+                break
+            context.pop(key, None)
+            prompt = render()
+        while len(prompt.encode("utf-8")) > cfg.llm.max_input_bytes and context["opportunities"]:
+            context["opportunities"].pop()
+            prompt = render()
         return {"prompt": prompt}
 
     async def _plan(self, state: Thought) -> dict:

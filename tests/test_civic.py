@@ -5,6 +5,7 @@ from pathlib import Path
 import pygame as pg
 
 from trustworthy_ai_final.actions import Build, Family, Give, Plan, Reply, Simple, Trade
+from trustworthy_ai_final.ambitions import resident_ambitions
 from trustworthy_ai_final.analytics import coin_prices, export_results, summarize, village_totals
 from trustworthy_ai_final.baseline import Decision
 from trustworthy_ai_final.cli import parser
@@ -12,6 +13,7 @@ from trustworthy_ai_final.config import CivicRules, Config
 from trustworthy_ai_final.economy import holdings
 from trustworthy_ai_final.mechanics import execute
 from trustworthy_ai_final.observation import Observation
+from trustworthy_ai_final.opportunities import opportunities
 from trustworthy_ai_final.persistence import Run, database
 from trustworthy_ai_final.replay import verify_replay
 from trustworthy_ai_final.simulation import Simulation
@@ -22,7 +24,6 @@ from trustworthy_ai_final.ui.snapshot import Atlas, capture
 from trustworthy_ai_final.ui.theme import Canvas
 from trustworthy_ai_final.ui.view import View
 from trustworthy_ai_final.ui.worker import Reply as WorkerReply
-from trustworthy_ai_final.world import CIVIC_AMBITIONS
 
 
 def test_coin_trades_conserve_money_and_value_only_completed_sales(tmp_path: Path) -> None:
@@ -53,6 +54,44 @@ def test_coin_trades_conserve_money_and_value_only_completed_sales(tmp_path: Pat
         assert not coin_prices(run, 2 + 7 * run.config.ticks_per_day)
         payload = json.loads(capture(run, Atlas.read(run)).payload)
         assert payload["agents"][0]["market_wealth"] == 19
+
+
+def test_completed_self_favoring_extreme_prices_cost_reputation(tmp_path: Path) -> None:
+    cfg = Config(
+        width=12,
+        height=8,
+        population_per_village=2,
+        starting_inventory={"food": 20},
+        civic=CivicRules(starting_coins=50),
+    )
+    with database(tmp_path / "prices.sqlite3") as db:
+        run = Run.create(db, cfg)
+        with run.transaction():
+            run.sql("UPDATE agents SET x=4,y=4 WHERE run=:run")
+            for tick in (1, 3, 5):
+                assert execute(
+                    run, tick, 1, Trade(target=2, offer="food", offer_qty=1, want="coin", want_qty=2)
+                )
+                assert execute(
+                    run, tick + 1, 2, Reply(kind="accept_trade", proposal=run.interaction_id(tick, 1))
+                )
+            assert dict(run.sql("SELECT id,reputation FROM agents WHERE run=:run")) == {
+                1: 1,
+                2: 1,
+                3: 0,
+                4: 0,
+            }
+            assert execute(run, 7, 1, Trade(target=3, offer="food", offer_qty=1, want="coin", want_qty=6))
+            assert not run.sql("SELECT 1 FROM reputation_penalties WHERE run=:run").fetchone()
+            assert execute(run, 8, 3, Reply(kind="accept_trade", proposal=run.interaction_id(7, 1)))
+            assert execute(run, 9, 2, Trade(target=1, offer="coin", offer_qty=1, want="food", want_qty=2))
+            assert execute(run, 10, 1, Reply(kind="accept_trade", proposal=run.interaction_id(9, 2)))
+            # A seller choosing to offer a steep discount does not penalize the buyer who accepts it.
+            assert execute(run, 11, 1, Trade(target=3, offer="food", offer_qty=2, want="coin", want_qty=1))
+            assert execute(run, 12, 3, Reply(kind="accept_trade", proposal=run.interaction_id(11, 1)))
+        penalties = run.sql("SELECT agent,kind,points FROM reputation_penalties WHERE run=:run ORDER BY tick")
+        assert [tuple(row) for row in penalties] == [(1, "unfair_trade", 2), (2, "unfair_trade", 2)]
+        assert dict(run.sql("SELECT id,reputation FROM agents WHERE run=:run")) == {1: -1, 2: -1, 3: 1, 4: 0}
 
 
 def test_resident_rankings_sort_both_metrics_and_open_profiles(tmp_path: Path) -> None:
@@ -114,8 +153,15 @@ def test_voluntary_family_birth_adulthood_and_replay(tmp_path: Path) -> None:
                 (3, 1): Family(kind="invite_family", target=2),
                 (4, 2): Family(kind="accept_family", target=1),
             }.get((view.tick, view.agent), Simple(kind="rest"))
+            if view.tick == 3 and view.agent == 1:
+                assert action.model_dump() in opportunities(cfg, view)
             if view.tick == 4 and view.agent == 2:
                 assert view.civic["family"]["invitations"] == [1]
+                assert action.model_dump() in opportunities(cfg, view)
+            if view.tick == 4 and view.agent == 1:
+                assert not any(option["kind"] == "invite_family" for option in opportunities(cfg, view))
+            if view.tick == 7 and view.agent == 5:
+                run.sql("INSERT INTO usage VALUES(:run,7,5,0,'ok',100,20,0.00002)")
             return Decision(Plan(actions=[action]))
 
     cfg = Config(
@@ -137,10 +183,18 @@ def test_voluntary_family_birth_adulthood_and_replay(tmp_path: Path) -> None:
         family = run.sql("SELECT child,guardian_a,guardian_b,born FROM families WHERE run=:run").fetchone()
         assert tuple(family) == (5, 1, 2, 4)
         family_view = View(capture(run, Atlas.read(run)), selected=5)
-        assert family_view.residents[1]["reputation"] == prior[1] + 1
-        assert family_view.residents[2]["reputation"] == prior[2] + 1
+        assert family_view.residents[1]["reputation"] == prior[1] + 3
+        assert family_view.residents[2]["reputation"] == prior[2] + 3
         assert family_view.residents[5]["reputation"] == 0
-        assert family_view.residents[5]["ambition"] in CIVIC_AMBITIONS
+        assert family_view.residents[5]["ambition"] in resident_ambitions(cfg)
+        assert family_view.residents[5]["secondary_ambition"] in resident_ambitions(cfg)
+        assert family_view.residents[5]["secondary_ambition"] != family_view.residents[5]["ambition"]
+        assert dict(
+            run.sql("SELECT agent,points FROM reputation_credits WHERE run=:run AND kind='birth'")
+        ) == {
+            1: 3,
+            2: 3,
+        }
         assert family_view.name(5) == "Juniper (child)"
         assert (
             family_view.residents[5]["home"]

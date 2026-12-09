@@ -256,7 +256,8 @@ class AgentsScreen:
         i = a["id"]
         if self.section == "Intentions":
             return [
-                *([f"Ambition · {a['ambition']}"] if a["ambition"] else []),
+                *([f"Primary ambition · {a['ambition']}"] if a["ambition"] else []),
+                *([f"Secondary ambition · {a['secondary_ambition']}"] if a.get("secondary_ambition") else []),
                 *([f"Shelter · {tuple(a['shelter'])}"] if "shelter" in a else []),
                 f"Short-term goal · {a['short_goal']}",
                 f"Long-term goal · {a['long_goal']}",
@@ -297,6 +298,8 @@ class AgentsScreen:
                     f"Market-valued wealth · {a['market_wealth']:,.2f} coins"
                 )
                 lines.append(f"Public reputation · {a['reputation']} points")
+                if a.get("job_escrow"):
+                    lines.append(f"Reserved for jobs · {a['job_escrow']} coins")
             lines.append("Recent exchange rates this resident observed")
             prices = a.get("trade_prices", [])[:5]
             for price in prices:

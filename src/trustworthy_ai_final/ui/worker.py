@@ -21,7 +21,7 @@ from ..cli import (
     open_simulation,
     writer,
 )
-from ..config import CONDITIONS, LLM_PROVIDER_NAMES, Config, LLMProvider
+from ..config import CLAUDE_SONNET_MODEL, CONDITIONS, LLM_PROVIDER_NAMES, Config, LLMProvider
 from ..persistence import Run, database
 from ..recap import export_recap
 from ..replay import reconstruct
@@ -152,6 +152,7 @@ class Worker:
         if command in ("new", "confirmed_initial"):
             config = self.initial_config or Config()
             condition = "configured"
+            use_provider_defaults = False
             provider = (value or args.provider) if command == "confirmed_initial" else None
             if command == "new":
                 mode, _, options = value.partition("/")
@@ -160,17 +161,29 @@ class Worker:
                 if mode not in ("baseline", "llm") or condition not in CONDITIONS:
                     raise ValueError("Unknown experiment settings")
                 base = self.run.config if self.run else config
+                use_provider_defaults = (
+                    provider == "anthropic"
+                    and base.llm.model == CLAUDE_SONNET_MODEL
+                    and config.llm.model != CLAUDE_SONNET_MODEL
+                )
                 civic = base.civic.model_copy(
                     update={
                         "distinct_ambitions": config.civic.distinct_ambitions,
+                        "expanded_ambitions": config.civic.expanded_ambitions,
                         "birth_reputation": config.civic.birth_reputation,
+                        "birth_reputation_points": config.civic.birth_reputation_points,
+                        "reputation_penalties": config.civic.reputation_penalties,
                     }
                 )
-                config = base.model_copy(update={"mode": mode, "civic": civic})
+                config = base.model_copy(
+                    update={"mode": mode, "civic": civic, "expanded_world": config.expanded_world}
+                )
             if config.mode == "llm" and not (command == "confirmed_initial" and args.reset):
                 if provider is not None and provider not in LLM_PROVIDER_NAMES:
                     raise ValueError("Unknown LLM provider")
-                config = configure_new_llm_run(config, cast(LLMProvider | None, provider))
+                config = configure_new_llm_run(
+                    config, cast(LLMProvider | None, provider), use_provider_defaults=use_provider_defaults
+                )
             return await self._activate(Run.create(db, config, condition=condition))
         if command == "list":
             return Reply(

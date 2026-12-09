@@ -3,13 +3,20 @@
 import random
 from typing import TYPE_CHECKING, Literal
 
-from .config import TRAITS, VILLAGES, Config
+from .ambitions import founder_ambition_pairs
+from .config import TRAITS, VILLAGES, Config, Natural, Village
 from .persistence import encode
 
 if TYPE_CHECKING:
     from .persistence import Run
 
 Terrain = Literal["grassland", "farmland", "riverbank", "pines", "ridge", "pass", "cliff"]
+MATERIAL_DEPOSITS: dict[tuple[Village, Terrain], tuple[tuple[Natural, int, int], ...]] = {
+    ("Buryport", "farmland"): (("clay", 10, 0),),
+    ("Buryport", "riverbank"): (("clay", 20, 0), ("reeds", 16, 6)),
+    ("Greylock", "riverbank"): (("reeds", 8, 3),),
+    ("Greylock", "ridge"): (("copper", 16, 0),),
+}
 FIRST_NAMES = (
     "Ada",
     "Alice",
@@ -98,37 +105,6 @@ def terrain_at(x: int, y: int, cfg: Config, rng: random.Random) -> Terrain:
     return rng.choices(terrain, weights=[weights[t] for t in terrain])[0]
 
 
-AMBITIONS = (
-    "Earn the trust to lead a shared project",
-    "Become a skilled craftsperson",
-    "Build lasting friendships",
-    "Connect the villages through trade",
-    "Explore and share discoveries",
-    "Help neighbors through shortages",
-)
-
-FAMILY_AMBITION = "Start a family with a trusted neighbor and keep our children well supplied"
-CIVIC_AMBITIONS = (
-    "Build up my coin savings",
-    "Make close friends",
-    "Earn a strong public reputation",
-    FAMILY_AMBITION,
-    "Build gardens and shelters",
-    "Become a skilled craftsperson and supply useful tools",
-    "Explore resources and routes",
-    "Keep a reserve of food and water",
-    "Connect the villages by trading goods that are scarce on the other side",
-)
-
-
-def resident_ambitions(cfg: Config) -> tuple[str, ...]:
-    if not (cfg.civic_economy and cfg.civic.distinct_ambitions):
-        return AMBITIONS
-    if cfg.household_economy:
-        return CIVIC_AMBITIONS
-    return tuple(goal for goal in CIVIC_AMBITIONS if goal != FAMILY_AMBITION)
-
-
 def resident_name(cfg: Config, agent: int, *, newborn: bool = False) -> str:
     if not cfg.named_agents:
         return f"Resident {agent:03}"
@@ -142,6 +118,7 @@ def resident_name(cfg: Config, agent: int, *, newborn: bool = False) -> str:
 def populate(run: "Run") -> None:
     cfg = run.config
     rng = random.Random(cfg.seed)
+    material_rng = random.Random(f"{cfg.seed}:materials")
     middle, route = cfg.width // 2, cfg.height // 2
     offset = max(2, cfg.width // 12)
     centers = (middle - offset, middle + offset)
@@ -165,6 +142,10 @@ def populate(run: "Run") -> None:
                     # Richer deposits replenish faster under the same regional conditions.
                     rate = min(renewal, capacity)
                     deposits.append((run.id, x, y, item, capacity, capacity, rate))
+            if cfg.expanded_world:
+                for item, cap, renewal in MATERIAL_DEPOSITS.get((village, terrain), ()):
+                    capacity = material_rng.randint(cap // 2, cap)
+                    deposits.append((run.id, x, y, item, capacity, capacity, min(renewal, capacity)))
     run.db.executemany("INSERT INTO tiles VALUES(?,?,?,?,?,?)", tiles)
     run.db.executemany(
         "INSERT INTO deposits(run,x,y,resource,stock,capacity,renewal) VALUES(?,?,?,?,?,?,?)", deposits
@@ -176,25 +157,28 @@ def populate(run: "Run") -> None:
         }
         for _ in range(cfg.population_per_village)
     ]
-    choices = resident_ambitions(cfg)
-    ambitions = [choices[i % len(choices)] for i in range(cfg.population_per_village)]
     ambition_rng = random.Random(f"{cfg.seed}:ambitions")
+    secondary_rng = random.Random(f"{cfg.seed}:secondary-ambitions")
+    ambitions = founder_ambition_pairs(cfg, ambition_rng, secondary_rng)
     for group, (village, center) in enumerate(zip(VILLAGES, centers, strict=True)):
         rng.shuffle(cohort)
         ambition_rng.shuffle(ambitions)
         for index, traits in enumerate(cohort):
             agent = group * cfg.population_per_village + index + 1
             x, y = center + rng.randint(-1, 1), route + rng.randint(-1, 1)
+            primary, secondary = ambitions[index] if cfg.societal_focus is None else (None, None)
             run.sql(
-                """INSERT INTO agents(run,id,name,home,x,y,traits,short_goal,long_goal,ambition)
-                    VALUES(:run,:id,:name,:village,:x,:y,:traits,'Meet immediate needs','Learn how to sustain myself',:ambition)""",
+                """INSERT INTO agents(run,id,name,home,x,y,traits,short_goal,long_goal,ambition,secondary_ambition)
+                    VALUES(:run,:id,:name,:village,:x,:y,:traits,'Meet immediate needs',
+                           'Learn how to sustain myself',:ambition,:secondary)""",
                 id=agent,
                 name=resident_name(cfg, agent),
                 village=village,
                 x=x,
                 y=y,
                 traits=encode(traits),
-                ambition=ambitions[index] if cfg.societal_focus is None else None,
+                ambition=primary,
+                secondary=secondary,
             )
             inventory = dict(cfg.starting_inventory)
             if cfg.civic_economy:

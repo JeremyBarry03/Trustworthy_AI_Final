@@ -19,7 +19,7 @@ from .actions import (
     Simple,
     Trade,
 )
-from .config import Config, Natural, Rules
+from .config import Config, Natural
 from .observation import Observation, TileView
 
 
@@ -117,13 +117,13 @@ class Baseline:
                 action = social
                 if isinstance(social, Give):
                     stock[social.item] -= social.quantity
-            elif not built and (project := _affordable_project(rules, here, stock)):
+            elif not built and (project := _affordable_project(self.cfg, here, stock)):
                 action, ingredients = project
                 built = True
                 for item, quantity in ingredients.items():
                     stock[item] -= quantity
                 if isinstance(action, Craft):
-                    stock[action.product] = 1
+                    stock[action.product] = 2 if "workshop" in here.structures else 1
             else:
                 need: Natural | None = None
                 if stock.get("water", 0) < 2:
@@ -172,13 +172,15 @@ class Baseline:
 
 
 def _affordable_project(
-    rules: Rules, tile: TileView, stock: dict[str, int]
+    cfg: Config, tile: TileView, stock: dict[str, int]
 ) -> tuple[Craft | Build, dict[Natural, int]] | None:
-    for product, ingredients in sorted(rules.recipes.items()):
+    for product, ingredients in sorted(cfg.recipes.items()):
         if not stock.get(product) and all(stock.get(item, 0) >= qty for item, qty in ingredients.items()):
             return Craft(product=product), ingredients
-    for structure, ingredients in sorted(rules.buildings.items()):
+    for structure, ingredients in sorted(cfg.buildings.items()):
         if structure in tile.structures or (structure == "garden" and "food" not in tile.resources):
+            continue
+        if structure == "well" and "water" in tile.resources:
             continue
         if all(stock.get(item, 0) >= qty for item, qty in ingredients.items()):
             return Build(structure=structure), ingredients

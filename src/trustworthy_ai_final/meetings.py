@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from .actions import JoinMeeting, LeaveMeeting, OrganizeMeeting, SpeakMeeting
+from .actions import JoinMeeting, LeaveMeeting, OrganizeMeeting, ScheduleMeeting, SpeakMeeting
 from .economy import Rejected, relate
 from .persistence import Run
 
@@ -11,13 +11,15 @@ def meeting_action(
     run: Run,
     tick: int,
     actor: sqlite3.Row,
-    action: OrganizeMeeting | JoinMeeting | SpeakMeeting | LeaveMeeting,
+    action: OrganizeMeeting | ScheduleMeeting | JoinMeeting | SpeakMeeting | LeaveMeeting,
 ) -> dict:
     if not run.config.communication:
         raise Rejected("Communication is disabled")
     agent = actor["id"]
-    if isinstance(action, OrganizeMeeting):
+    if isinstance(action, (OrganizeMeeting, ScheduleMeeting)):
         meeting = run.interaction_id(tick, agent)
+        start = tick + action.starts_in if isinstance(action, ScheduleMeeting) else tick
+        end = start + action.duration
         run.sql(
             "INSERT INTO meetings VALUES(:run,:id,:agent,:topic,:x,:y,:tick,:end)",
             id=meeting,
@@ -25,16 +27,18 @@ def meeting_action(
             topic=action.topic,
             x=actor["x"],
             y=actor["y"],
-            tick=tick,
-            end=tick + action.duration,
+            tick=start,
+            end=end,
         )
         run.sql(
             "INSERT INTO meeting_attendance VALUES(:run,:meeting,:agent,:tick)",
             meeting=meeting,
             agent=agent,
-            tick=tick,
+            tick=start,
         )
-        return {"meeting": meeting, "end_tick": tick + action.duration}
+        if isinstance(action, ScheduleMeeting):
+            return {"meeting": meeting, "start_tick": start, "end_tick": end}
+        return {"meeting": meeting, "end_tick": end}
 
     meeting = run.sql(
         "SELECT * FROM meetings WHERE run=:run AND id=:id AND start_tick<=:tick AND end_tick>:tick",

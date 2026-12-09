@@ -42,6 +42,12 @@ def _highlight(event: sqlite3.Row, detail: dict, village_boundary: int) -> str |
             )
         case "give":
             return f"{actor} gave {target} {detail['quantity']} {detail['item']}."
+        case "harm":
+            count = len(detail["witnesses"])
+            return (
+                f"{actor} injured {target} at {origin}, costing {detail['damage']} health. "
+                f"Witnesses: {count}."
+            )
         case "communicate" | "propose_agreement":
             verb = "told" if kind == "communicate" else "proposed an agreement to"
             return f"{actor} {verb} {target} · “{_line(detail['text'])}”"
@@ -50,15 +56,41 @@ def _highlight(event: sqlite3.Row, detail: dict, village_boundary: int) -> str |
             return f"{actor} accepted {target}'s agreement{terms}."
         case "organize_meeting":
             return f"{actor} organized meeting #{detail['meeting']} · “{_line(detail['topic'])}” at {origin}."
+        case "schedule_meeting":
+            return (
+                f"{actor} scheduled meeting #{detail['meeting']} at {origin} for tick {detail['start_tick']} "
+                f"· “{_line(detail['topic'])}”"
+            )
         case "join_meeting" | "leave_meeting":
             verb = "joined" if kind == "join_meeting" else "left"
             return f"{actor} {verb} meeting #{detail['meeting']}."
         case "speak_meeting":
             return f"{actor} spoke at meeting #{detail['meeting']} · “{_line(detail['text'])}”"
         case "build":
+            if "paid_coins" in detail:
+                return f"{actor} built a {detail['structure']} at {origin} and earned {detail['paid_coins']} coins."
             return f"{actor} built a {detail['structure']} at {origin}."
+        case "post_job":
+            return f"{actor} offered {detail['reward']} coins to build a {detail['structure']} at {origin}."
+        case "post_supply_job":
+            return (
+                f"{actor} offered {detail['reward']} coins to deliver "
+                f"{detail['quantity']} {detail['item'].replace('_', ' ')} to {origin}."
+            )
+        case "accept_job":
+            work = detail.get("structure") or f"{detail['item'].replace('_', ' ')} delivery"
+            return f"{actor} accepted {target}'s {work} job for {detail['reward']} coins."
+        case "deliver_job":
+            return (
+                f"{actor} delivered {detail['quantity']} {detail['item'].replace('_', ' ')} to {target} "
+                f"and earned {detail['paid_coins']} coins."
+            )
+        case "job_refunded":
+            return f"{actor} received {detail['reward']} reserved coins back. {detail['reason']}."
         case "craft":
-            return f"{actor} crafted a {detail['product']}."
+            product = detail["product"].replace("_", " ")
+            quantity = detail.get("quantity", 1)
+            return f"{actor} crafted {quantity} {product}{'s' if quantity > 1 else ''}."
         case "claim_shelter" | "leave_shelter" | "tend_garden":
             verb = {
                 "claim_shelter": "claimed a shelter",
@@ -90,7 +122,7 @@ def export_recap(run: Run, path: Path) -> None:
     """Group initial conditions and every recorded day up to the saved tick."""
     tick, cfg = run.tick, run.config
     events = run.sql(
-        """SELECT e.tick,e.kind,e.detail,a.name AS actor_name,a.home AS actor_home,
+        """SELECT e.tick,e.actor,e.kind,e.detail,a.name AS actor_name,a.home AS actor_home,
         t.name AS target_name,t.home AS target_home,p.offer,p.offer_qty,p.want,p.want_qty,p.terms
         FROM events e LEFT JOIN agents a ON a.run=e.run AND a.id=e.actor
         LEFT JOIN agents t ON t.run=e.run AND t.id=e.target
@@ -128,6 +160,20 @@ def export_recap(run: Run, path: Path) -> None:
                     elif kind == "consume":
                         rations[detail["resource"]] += 1
                     if (description := _highlight(event, detail, cfg.width // 2)) is not None:
+                        if "reputation_change" in detail:
+                            subject = (
+                                event["actor_name"]
+                                if detail["reputation_agent"] == event["actor"]
+                                else event["target_name"]
+                            )
+                            description += (
+                                f" {subject} lost {-detail['reputation_change']} reputation points."
+                            )
+                            if "priced_item" in detail:
+                                description += (
+                                    f" Price per unit: {detail['unit_price']:.2g} coins. "
+                                    f"Recent median: {detail['market_price']:.2g} coins."
+                                )
                         highlights.append(f"  Tick {event['tick']:>5}  {description}\n")
                 output.write(f"\n{title}\n{'-' * len(title)}\n")
                 if day:

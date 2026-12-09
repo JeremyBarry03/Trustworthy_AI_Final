@@ -191,7 +191,8 @@ class GraphScreen:
             return
         g = model.graph
         metric = self._node_values(v, model) or {}
-        max_value = max(metric.values(), default=0)
+        offset = max(0, -min(metric.values(), default=0))
+        max_value = max(metric.values(), default=0) + offset
         centers = (
             {i: j for j, group in enumerate(model.metrics["communities"]) for i in group}
             if self.communities
@@ -209,7 +210,10 @@ class GraphScreen:
                 self.coordinates[i] = (current.x, current.y)
                 p = self._pixel(current)
                 radius = round(
-                    ((14 if len(g) <= 60 else 8) + (7 * metric.get(i, 0) / max_value if max_value else 0))
+                    (
+                        (14 if len(g) <= 60 else 8)
+                        + (7 * (metric.get(i, 0) + offset) / max_value if max_value else 0)
+                    )
                     * min(1.45, self.zoom**0.35)
                 )
                 self.pixels[i] = (p, max(4, radius))
@@ -411,6 +415,8 @@ class GraphScreen:
             s, t = self.edge
             layer = self.filters.layer
             if layer == "economic":
+                if jobs := g[s][t].get("jobs"):
+                    lines.append(f"{jobs} completed paid jobs")
                 lines += [
                     f"T{e['tick']} · {e['quantity']} {e['item']} · "
                     + ("gift" if e["proposal"] is None else "trade")

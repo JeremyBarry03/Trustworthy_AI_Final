@@ -7,12 +7,24 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveInt, model_validator
 
 Village = Literal["Buryport", "Greylock"]
-Natural = Literal["food", "water", "timber", "stone", "iron"]
-Item = Literal["food", "water", "timber", "stone", "iron", "pick", "basket", "coin"]
+Natural = Literal["food", "water", "timber", "stone", "iron", "clay", "reeds", "copper"]
+Tool = Literal["pick", "basket", "water_jar", "sickle"]
+Supply = Literal[Natural, Tool]
+Item = Literal[Supply, "coin"]
+Structure = Literal["shelter", "garden", "well", "workshop"]
+NEW_RECIPES: dict[Tool, dict[Natural, int]] = {
+    "water_jar": {"clay": 2, "reeds": 1},
+    "sickle": {"copper": 2, "reeds": 1},
+}
+NEW_BUILDINGS: dict[Structure, dict[Natural, int]] = {
+    "well": {"stone": 4, "clay": 2},
+    "workshop": {"timber": 4, "clay": 3, "copper": 1},
+}
 Land = Literal["grassland", "farmland", "riverbank", "pines", "ridge"]
 Capacity = Annotated[int, Field(ge=0, le=1_000_000)]
 LLMProvider = Literal["openai", "gemini", "anthropic"]
 LLM_PROVIDER_NAMES: dict[LLMProvider, str] = {"openai": "OpenAI", "gemini": "Gemini", "anthropic": "Claude"}
+CLAUDE_HAIKU_MODEL = "claude-haiku-5-5"
 CLAUDE_SONNET_MODEL = "claude-sonnet-5-5"
 CONDITIONS = {
     "configured": "Configured settings",
@@ -65,11 +77,11 @@ class Rules(Settings):
     deprivation_grace_days: PositiveInt = 7
     health_recovery_per_tick: PositiveInt = 2
     renewal_per_day: Biome = Biome(food=8, water=12, timber=2, stone=0, iron=0)
-    recipes: dict[Literal["pick", "basket"], dict[Natural, PositiveInt]] = {
+    recipes: dict[Tool, dict[Natural, PositiveInt]] = {
         "pick": {"timber": 1, "iron": 2},
         "basket": {"timber": 2},
     }
-    buildings: dict[Literal["shelter", "garden"], dict[Natural, PositiveInt]] = {
+    buildings: dict[Structure, dict[Natural, PositiveInt]] = {
         "shelter": {"timber": 3, "stone": 2},
         "garden": {"stone": 2, "iron": 1},
     }
@@ -109,7 +121,10 @@ class CivicRules(Settings):
     starting_coins: Capacity = 12
     distinct_child_names: bool = True
     distinct_ambitions: bool = True
+    expanded_ambitions: bool = True
     birth_reputation: bool = True
+    birth_reputation_points: PositiveInt = 3
+    reputation_penalties: bool = True
     childhood_days: PositiveInt = 7
     family_rations_per_guardian: PositiveInt = 2
     family_trust: float = Field(0.05, ge=0, le=1)
@@ -133,10 +148,12 @@ class LLMSettings(Settings):
     @classmethod
     def apply_provider_defaults(cls, values: object) -> object:
         if isinstance(values, dict) and values.get("provider") == "anthropic":
+            model = values.get("model", CLAUDE_HAIKU_MODEL)
+            input_price, output_price = (0.10, 0.50) if model == CLAUDE_HAIKU_MODEL else (2.0, 10.0)
             return {
-                "model": CLAUDE_SONNET_MODEL,
-                "input_usd_per_million": 2.0,
-                "output_usd_per_million": 10.0,
+                "model": model,
+                "input_usd_per_million": input_price,
+                "output_usd_per_million": output_price,
                 **values,
             }
         if isinstance(values, dict) and values.get("provider") == "gemini":
@@ -167,6 +184,7 @@ class Config(Settings):
     shared_geography: bool = True
     household_economy: bool = True
     civic_economy: bool = True
+    expanded_world: bool = True
     # Boolean values identify historical checkpoints using the two former survival rules.
     societal_focus: bool | None = Field(None, repr=False)
     starting_inventory: dict[Item, Capacity] = {"food": 3, "water": 3, "timber": 1}
@@ -191,6 +209,14 @@ class Config(Settings):
     @property
     def daily_decision_limit(self) -> int:
         return 2 * self.population_per_village * self.decisions_per_day
+
+    @property
+    def recipes(self) -> dict[Tool, dict[Natural, int]]:
+        return (NEW_RECIPES if self.expanded_world else {}) | self.rules.recipes
+
+    @property
+    def buildings(self) -> dict[Structure, dict[Natural, int]]:
+        return (NEW_BUILDINGS if self.expanded_world else {}) | self.rules.buildings
 
     @model_validator(mode="after")
     def check_clock(self) -> Self:

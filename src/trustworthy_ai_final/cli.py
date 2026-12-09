@@ -57,7 +57,9 @@ def configured_llm_provider(settings: LLMSettings) -> LLMProvider | None:
     return None
 
 
-def configure_new_llm_run(config: Config, provider: LLMProvider | None = None) -> Config:
+def configure_new_llm_run(
+    config: Config, provider: LLMProvider | None = None, *, use_provider_defaults: bool = False
+) -> Config:
     previous = configured_llm_provider(config.llm)
     if provider is None:
         provider = previous
@@ -71,7 +73,7 @@ def configure_new_llm_run(config: Config, provider: LLMProvider | None = None) -
         provider = available[0]
     _api_key(provider)
     overrides = config.llm.model_dump(exclude_unset=True)
-    if previous is not None and previous != provider:
+    if use_provider_defaults or (previous is not None and previous != provider):
         for field in ("model", "input_usd_per_million", "output_usd_per_million"):
             overrides.pop(field, None)
     resolved = LLMSettings.model_validate({**overrides, "provider": provider})

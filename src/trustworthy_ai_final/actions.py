@@ -4,11 +4,12 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .config import Item, Natural
+from .config import Item, Natural, Structure, Supply, Tool
 
 Amount = Annotated[int, Field(ge=1, le=100)]
 Identifier = Annotated[int, Field(ge=1, le=2**63 - 1)]
 Text = Annotated[str, Field(min_length=1, max_length=240)]
+MeetingDuration = Annotated[int, Field(ge=2, le=24)]
 
 
 class Intent(BaseModel):
@@ -58,6 +59,11 @@ class Give(Intent):
     quantity: Amount
 
 
+class Harm(Intent):
+    kind: Literal["harm"] = "harm"
+    target: Identifier
+
+
 class Trade(Intent):
     kind: Literal["propose_trade"] = "propose_trade"
     target: Identifier
@@ -74,18 +80,48 @@ class Reply(Intent):
 
 class Craft(Intent):
     kind: Literal["craft"] = "craft"
-    product: Literal["pick", "basket"]
+    product: Tool
 
 
 class Build(Intent):
     kind: Literal["build"] = "build"
-    structure: Literal["shelter", "garden"]
+    structure: Structure
+
+
+class PostJob(Intent):
+    kind: Literal["post_job"] = "post_job"
+    structure: Structure
+    reward: Amount
+
+
+class AcceptJob(Intent):
+    kind: Literal["accept_job"] = "accept_job"
+    job: Identifier
+
+
+class PostSupplyJob(Intent):
+    kind: Literal["post_supply_job"] = "post_supply_job"
+    item: Supply
+    quantity: Amount
+    reward: Amount
+
+
+class DeliverJob(Intent):
+    kind: Literal["deliver_job"] = "deliver_job"
+    job: Identifier
 
 
 class OrganizeMeeting(Intent):
     kind: Literal["organize_meeting"] = "organize_meeting"
     topic: Text
-    duration: Annotated[int, Field(ge=2, le=24)]
+    duration: MeetingDuration
+
+
+class ScheduleMeeting(Intent):
+    kind: Literal["schedule_meeting"] = "schedule_meeting"
+    topic: Text
+    duration: MeetingDuration
+    starts_in: Annotated[int, Field(ge=1, le=240)]
 
 
 class JoinMeeting(Intent):
@@ -111,13 +147,19 @@ Action = Annotated[
     | Simple
     | Communicate
     | Give
+    | Harm
     | Trade
     | Reply
     | Craft
     | Build
+    | PostJob
+    | AcceptJob
+    | PostSupplyJob
+    | DeliverJob
     | InviteHousemate
     | Family
     | OrganizeMeeting
+    | ScheduleMeeting
     | JoinMeeting
     | SpeakMeeting
     | LeaveMeeting,

@@ -3,24 +3,40 @@
 import sqlite3
 
 from .actions import (
+    AcceptJob,
     Action,
     Build,
     Consume,
     Craft,
+    DeliverJob,
     Family,
     Gather,
     Give,
+    Harm,
     InviteHousemate,
     JoinMeeting,
     LeaveMeeting,
     Move,
     OrganizeMeeting,
+    PostJob,
+    PostSupplyJob,
+    Reply,
+    ScheduleMeeting,
     Simple,
     SpeakMeeting,
 )
-from .civic import REPUTATION_ACTIONS, credit_reputation, family_action, provision_children
-from .economy import Rejected, change_stock, holdings, interact, pay
+from .civic import (
+    INJURY_REPUTATION_COST,
+    REPUTATION_ACTIONS,
+    assess_trade_reputation,
+    credit_reputation,
+    family_action,
+    penalize_reputation,
+    provision_children,
+)
+from .economy import Rejected, change_stock, holdings, interact, local_partner, pay, relate
 from .households import close_day, housing_action, tend_garden
+from .jobs import accept_job, deliver_job, post_job, settle_construction
 from .meetings import meeting_action
 from .persistence import Run, encode
 from .world import available
@@ -80,8 +96,13 @@ def _gather(run: Run, tick: int, actor: sqlite3.Row, action: Gather) -> int:
     if stock == 0:
         raise Rejected("Deposit depleted")
     rules = run.config.rules
-    tool = "pick" if action.resource in ("iron", "stone") else "basket"
-    limit = rules.gather_units + rules.tool_bonus * bool(holdings(run, actor["id"]).get(tool))
+    tool = "pick" if action.resource in ("iron", "stone", "copper") else "basket"
+    inventory = holdings(run, actor["id"])
+    limit = rules.gather_units + rules.tool_bonus * bool(inventory.get(tool))
+    if action.resource == "water" and inventory.get("water_jar"):
+        limit += rules.tool_bonus
+    if action.resource == "food" and inventory.get("sickle"):
+        limit += rules.tool_bonus
     if action.resource == "water" and deposit["village"] == "Buryport" and deposit["terrain"] == "riverbank":
         limit += rules.buryport_river_water_bonus
     if action.resource == "food" and _structure_exists(run, actor, "garden"):
@@ -107,6 +128,46 @@ def _structure_exists(run: Run, actor: sqlite3.Row, kind: str) -> bool:
             kind=kind,
         ).fetchone()
     )
+
+
+def _harm_resident(run: Run, tick: int, actor: sqlite3.Row, target: int) -> dict:
+    agent = actor["id"]
+    local_partner(run, actor, target)
+    victim = run.sql("SELECT name,x,y,health FROM agents WHERE run=:run AND id=:id", id=target).fetchone()
+    damage = min(10, victim["health"] - 1)
+    if damage <= 0:
+        raise Rejected("Resident is too injured to take more damage")
+    health = victim["health"] - damage
+    run.sql("UPDATE agents SET health=:health WHERE run=:run AND id=:id", health=health, id=target)
+    witnesses = [
+        resident
+        for (resident,) in run.sql(
+            """SELECT id FROM agents WHERE run=:run AND health>0 AND id NOT IN (:agent,:target)
+            AND abs(x-:x)+abs(y-:y)<=:vision AND abs(x-:tx)+abs(y-:ty)<=:vision
+            AND (:access OR (x<:mid)=(:x<:mid)) ORDER BY id""",
+            agent=agent,
+            target=target,
+            x=actor["x"],
+            y=actor["y"],
+            tx=victim["x"],
+            ty=victim["y"],
+            vision=run.config.rules.vision,
+            access=run.config.cross_village_access,
+            mid=run.config.width // 2,
+        )
+    ]
+    relate(run, tick, target, agent, -0.30)
+    run.remember(tick, target, "injury", f"Resident {agent} ({actor['name']}) injured you.", 9)
+    for witness in witnesses:
+        relate(run, tick, witness, agent, -0.10)
+        run.remember(
+            tick,
+            witness,
+            "witnessed_harm",
+            f"You saw resident {agent} ({actor['name']}) injure resident {target} ({victim['name']}).",
+            8,
+        )
+    return {"damage": damage, "health_after": health, "witnesses": witnesses}
 
 
 def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
@@ -175,14 +236,20 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
         elif isinstance(action, Family):
             details.update(family_action(run, tick, actor, action))
             target = action.target
+        elif isinstance(action, Harm):
+            target = action.target
+            details.update(_harm_resident(run, tick, actor, target))
         elif isinstance(action, Craft):
-            ingredients = rules.recipes.get(action.product)
+            ingredients = run.config.recipes.get(action.product)
             if not ingredients:
                 raise Rejected("Recipe unavailable")
             pay(run, agent, ingredients)
-            change_stock(run, agent, action.product, 1)
-        elif isinstance(action, Build):
-            materials = rules.buildings.get(action.structure)
+            quantity = 2 if _structure_exists(run, actor, "workshop") else 1
+            change_stock(run, agent, action.product, quantity)
+            if quantity > 1:
+                details["quantity"] = quantity
+        elif isinstance(action, (Build, PostJob)):
+            materials = run.config.buildings.get(action.structure)
             if not materials or _structure_exists(run, actor, action.structure):
                 raise Rejected("Unsupported or existing structure")
             if (
@@ -194,16 +261,46 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
                 ).fetchone()
             ):
                 raise Rejected("Gardens require a food deposit")
-            pay(run, agent, materials)
-            run.sql(
-                "INSERT INTO structures VALUES(:run,:x,:y,:kind,:agent,:tick)",
-                x=actor["x"],
-                y=actor["y"],
-                kind=action.structure,
-                agent=agent,
-                tick=tick,
-            )
-        elif isinstance(action, (OrganizeMeeting, JoinMeeting, SpeakMeeting, LeaveMeeting)):
+            if (
+                action.structure == "well"
+                and run.sql(
+                    """SELECT 1 FROM deposits WHERE run=:run AND x=:x AND y=:y AND resource='water'""",
+                    x=actor["x"],
+                    y=actor["y"],
+                ).fetchone()
+            ):
+                raise Rejected("Choose a tile without an existing water source for a well")
+            if isinstance(action, PostJob):
+                details.update(post_job(run, tick, actor, action))
+            else:
+                pay(run, agent, materials)
+                run.sql(
+                    "INSERT INTO structures VALUES(:run,:x,:y,:kind,:agent,:tick)",
+                    x=actor["x"],
+                    y=actor["y"],
+                    kind=action.structure,
+                    agent=agent,
+                    tick=tick,
+                )
+                if action.structure == "well":
+                    run.sql(
+                        """INSERT INTO deposits(run,x,y,resource,stock,capacity,renewal,updated)
+                        VALUES(:run,:x,:y,'water',12,24,12,:tick)""",
+                        x=actor["x"],
+                        y=actor["y"],
+                        tick=tick,
+                    )
+                if run.config.civic_economy:
+                    details.update(settle_construction(run, tick, actor, action.structure))
+        elif isinstance(action, AcceptJob):
+            target, job_details = accept_job(run, tick, actor, action)
+            details.update(job_details)
+        elif isinstance(action, PostSupplyJob):
+            details.update(post_job(run, tick, actor, action))
+        elif isinstance(action, DeliverJob):
+            target, job_details = deliver_job(run, tick, actor, action)
+            details.update(job_details)
+        elif isinstance(action, (OrganizeMeeting, ScheduleMeeting, JoinMeeting, SpeakMeeting, LeaveMeeting)):
             details.update(meeting_action(run, tick, actor, action))
         else:
             target = interact(run, tick, actor, action)
@@ -211,11 +308,20 @@ def execute(run: Run, tick: int, agent: int, action: Action) -> bool:
             raise Rejected("Insufficient energy")
         if cost:
             run.sql("UPDATE agents SET energy=energy-:cost WHERE run=:run AND id=:id", cost=cost, id=agent)
+        if run.config.civic_economy and run.config.civic.reputation_penalties:
+            if isinstance(action, Harm):
+                details.update(
+                    penalize_reputation(run, tick, agent, "injury", action.target, INJURY_REPUTATION_COST)
+                )
+            elif isinstance(action, Reply) and action.kind == "accept_trade":
+                details.update(assess_trade_reputation(run, tick, action.proposal))
         if run.config.civic_economy and (
             action.kind in REPUTATION_ACTIONS or isinstance(action, Give) and action.item != "coin"
         ):
-            credit_reputation(run, tick, agent, action.kind)
-            if action.kind == "accept_trade" and target is not None:
+            offender = details.get("reputation_agent")
+            if agent != offender:
+                credit_reputation(run, tick, agent, action.kind)
+            if action.kind == "accept_trade" and target is not None and target != offender:
                 credit_reputation(run, tick, target, action.kind)
     except Rejected as error:
         run.db.execute("ROLLBACK TO intention")

@@ -33,6 +33,9 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
             "005_households.sql",
             "006_budget_override.sql",
             "007_civic_economy.sql",
+            "008_jobs.sql",
+            "009_world_expansion.sql",
+            "010_reputation_penalties.sql",
         )
         if version > len(migrations):
             raise ValueError(f"Unsupported SQLite schema version {version}")
@@ -68,10 +71,14 @@ class Run:
         fields.setdefault("shared_geography", False)
         fields.setdefault("household_economy", False)
         fields.setdefault("civic_economy", False)
+        fields.setdefault("expanded_world", False)
         civic = fields.setdefault("civic", {})
         civic.setdefault("distinct_child_names", False)
         civic.setdefault("distinct_ambitions", False)
+        civic.setdefault("expanded_ambitions", False)
         civic.setdefault("birth_reputation", False)
+        civic.setdefault("birth_reputation_points", 1)
+        civic.setdefault("reputation_penalties", False)
         fields.setdefault("societal_focus", False)
         fields.setdefault("rules", {}).setdefault("interaction_range", 1)
         fields["rules"].setdefault("buryport_river_water_bonus", 0)

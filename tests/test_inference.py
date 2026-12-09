@@ -7,10 +7,12 @@ import httpx2
 import pytest
 from openai import AsyncOpenAI
 
+from trustworthy_ai_final.actions import Consume
 from trustworthy_ai_final.cli import command, parser, writer
 from trustworthy_ai_final.cognition import Cognition
 from trustworthy_ai_final.config import Config, LLMSettings
 from trustworthy_ai_final.llm import Completion, MeteredInference
+from trustworthy_ai_final.mechanics import execute
 from trustworthy_ai_final.observation import observe
 from trustworthy_ai_final.persistence import Run, database
 from trustworthy_ai_final.replay import verify_replay
@@ -86,14 +88,10 @@ def test_cli_uses_anthropic_messages_and_resumes_saved_provider(
         assert request.headers["authorization"] == "Bearer fake-anthropic-key"
         assert request.headers["anthropic-version"] == "2026-10-21"
         body = json.loads(request.content)
-        assert body["model"] == "claude-sonnet-5-5"
+        assert body["model"] == "claude-haiku-5-5"
         assert body["max_tokens"] == 1200
-        assert body["output_config"]["effort"] == "medium"
-        output = body["output_config"]["format"]
-        assert output["type"] == "json_schema"
-        schema = output["schema"]
-        assert schema["additionalProperties"] is False
-        assert schema["$defs"]["InviteHousemate"]["required"] == ["kind", "target"]
+        assert "output_config" not in body
+        assert "Return only one JSON object" in body["system"]
         return httpx2.Response(
             200,
             json={
@@ -132,7 +130,7 @@ def test_cli_uses_anthropic_messages_and_resumes_saved_provider(
     path = tmp_path / "claude.sqlite3"
     args = parser().parse_args([*selection, "--days", "1", "--db", str(path), "--config", str(config)])
     asyncio.run(command(args))
-    assert "LLM provider Claude | model claude-sonnet-5-5" in capsys.readouterr().out
+    assert "LLM provider Claude | model claude-haiku-5-5" in capsys.readouterr().out
     with database(path) as db:
         run_id = db.execute("SELECT id FROM runs").fetchone()[0]
     resume = parser().parse_args(["--resume", run_id, "--days", "2", "--db", str(path)])
@@ -143,7 +141,7 @@ def test_cli_uses_anthropic_messages_and_resumes_saved_provider(
         assert run.config.llm.provider == "anthropic" and run.tick == 2
         assert [r[0] for r in run.sql("SELECT status FROM decisions WHERE run=:run")] == ["ok"] * 4
         for row in run.sql("SELECT input_tokens,output_tokens,estimated_usd FROM usage WHERE run=:run"):
-            assert tuple(row) == pytest.approx((100, 20, 0.000400))
+            assert tuple(row) == pytest.approx((100, 20, 0.000020))
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     resume.days = 3
     with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
@@ -341,6 +339,32 @@ def test_fenced_plan_validates_with_one_call(run: Run) -> None:
     result = asyncio.run(policy.decide(observe(run, 1, 1)))
     assert result.status == "ok" and result.plan.actions[0].kind == "rest"
     assert fake.calls == 1
+
+
+def test_prompt_shows_automatic_rations_and_a_feasible_construction_job(tmp_path: Path) -> None:
+    cfg = Config(width=12, height=8, population_per_village=2, mode="llm")
+    with database(tmp_path / "opportunities.sqlite3") as db:
+        run = Run.create(db, cfg)
+        with run.transaction():
+            run.sql("UPDATE agents SET x=4,y=4 WHERE run=:run AND id IN (1,2)")
+            run.sql("UPDATE inventory SET quantity=3 WHERE run=:run AND agent=2 AND item='timber'")
+            run.sql("INSERT INTO inventory VALUES(:run,2,'stone',2)")
+            assert execute(run, 1, 1, Consume(resource="food"))
+
+        class Model(FakeModel):
+            async def complete(self, prompt: str) -> Completion:
+                context = json.loads("{" + prompt.split("\n{", 1)[1])
+                assert context["rations_due"] == ["water"]
+                assert {"kind": "post_job", "structure": "shelter", "reward": 4} in context["opportunities"]
+                return await super().complete(prompt)
+
+        transport = Model('{"actions":[{"kind":"post_job","structure":"shelter","reward":4}]}')
+        policy = Cognition(cfg, MeteredInference(run, transport))
+        decision = asyncio.run(policy.decide(observe(run, 1, 2)))
+        assert decision.status == "ok"
+        with run.transaction():
+            assert execute(run, 2, 1, decision.plan.actions[0])
+        assert run.sql("SELECT reward FROM jobs WHERE run=:run").fetchone()[0] == 4
 
 
 def test_validation_pause_limits_calls_and_replays(tmp_path: Path) -> None:

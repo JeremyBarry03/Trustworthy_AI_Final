@@ -268,15 +268,15 @@ def test_desktop_picker_creates_runs_with_the_chosen_provider(
         assert "Claude" in app.question
         app.act("confirm")
         receive()
-        assert app.view and app.view.values["model"] == "claude-sonnet-5-5"
+        assert app.view and app.view.values["model"] == "claude-haiku-5-5"
         with database(tmp_path / "test.sqlite3") as db:
             first = Run.load(db, first_id)
             second = Run.load(db, app.view.frame.run_id)
             assert first.config.llm.provider == "gemini"
             assert second.config.llm.provider == "anthropic"
             assert (second.config.llm.input_usd_per_million, second.config.llm.output_usd_per_million) == (
-                2.0,
-                10.0,
+                0.10,
+                0.50,
             )
             assert second.config.llm.budget_usd == 3
     finally:

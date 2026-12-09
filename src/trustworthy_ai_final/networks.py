@@ -33,16 +33,28 @@ class Networks:
                 cooperation=r["cooperation"],
                 last_tick=r["last_tick"],
             )
-        for r in run.sql("SELECT * FROM transfers WHERE run=:run ORDER BY tick,sender,recipient,item"):
+        for r in run.sql(
+            """SELECT tick,sender,recipient,item,quantity,proposal IS NULL AS gift,0 AS job
+            FROM transfers WHERE run=:run
+            UNION ALL
+            SELECT closed_tick,sponsor,worker,'coin',reward,0,1
+            FROM jobs WHERE run=:run AND status='completed'
+            UNION ALL
+            SELECT closed_tick,worker,sponsor,item,quantity,0,1
+            FROM jobs WHERE run=:run AND status='completed' AND item IS NOT NULL
+            ORDER BY tick,sender,recipient,item,job"""
+        ):
             s, t = r["sender"], r["recipient"]
             if not economic.has_edge(s, t):
                 economic.add_edge(s, t, weight=0, transactions=0, gifts=0, exchanged={}, gifted={})
             edge = economic[s][t]
-            gift = r["proposal"] is None
+            gift = r["gift"]
             volumes = edge["gifted" if gift else "exchanged"]
             volumes[r["item"]] = volumes.get(r["item"], 0) + r["quantity"]
-            edge["transactions"] += int(not gift)
+            edge["transactions"] += int(not gift and not r["job"])
             edge["gifts"] += int(gift)
+            if r["job"]:
+                edge["jobs"] = edge.get("jobs", 0) + 1
             edge["last_tick"] = r["tick"]
             edge["weight"] += r["quantity"]
         for r in run.sql("SELECT id,tick,sender,recipient FROM messages WHERE run=:run ORDER BY tick,id"):

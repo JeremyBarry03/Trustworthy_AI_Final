@@ -7,7 +7,6 @@ from json import JSONDecodeError
 from typing import Protocol
 
 import anthropic
-from anthropic.types import OutputConfigParam
 from openai import APIConnectionError, APIError, APIStatusError, AsyncOpenAI
 from openai.types.chat import ChatCompletion
 from openai.types.responses import Response
@@ -51,7 +50,10 @@ def _portable_schema(value: dict) -> dict:
 
 
 PLAN_SCHEMA = _portable_schema(Plan.model_json_schema())
-ANTHROPIC_PLAN_SCHEMA = anthropic.transform_schema(PLAN_SCHEMA)
+CLAUDE_JSON_INSTRUCTION = (
+    "Return only one JSON object for the resident plan, with no prose. "
+    'Example: {"actions":[{"kind":"rest"}]}. Use the action names and fields in the prompt.'
+)
 
 
 @dataclass(frozen=True)
@@ -126,20 +128,19 @@ class GeminiTransport:
 
 
 class AnthropicTransport:
-    schema_bytes = len(encode(ANTHROPIC_PLAN_SCHEMA).encode())
-
     def __init__(self, client: anthropic.AsyncAnthropic, settings: LLMSettings):
         self.client = client
         self.settings = settings
 
     async def complete(self, prompt: str) -> Completion:
-        output: OutputConfigParam = {"format": {"type": "json_schema", "schema": ANTHROPIC_PLAN_SCHEMA}}
-        if self.settings.model == CLAUDE_SONNET_MODEL:
-            output["effort"] = "medium"
+        # The full action union exceeds Claude's grammar compiler limit. Cognition validates every plan.
         response = await self.client.messages.create(
             model=self.settings.model,
             messages=[{"role": "user", "content": prompt}],
-            output_config=output,
+            system=CLAUDE_JSON_INSTRUCTION,
+            output_config={"effort": "medium"}
+            if self.settings.model == CLAUDE_SONNET_MODEL
+            else anthropic.omit,
             max_tokens=self.settings.max_output_tokens,
         )
         text = ""
@@ -220,8 +221,17 @@ class MeteredInference:
                     if retryable and attempt < self.settings.retries:
                         await asyncio.sleep(min(2**attempt, 4))
                         continue
+                    detail = type(error).__name__
+                    if isinstance(error, (APIStatusError, anthropic.APIStatusError)):
+                        detail += f" (HTTP {error.status_code})"
+                        if "compiled grammar is too large" in str(error.body).lower():
+                            detail += ": provider rejected the response schema as too large"
                     logger.warning(
-                        "LLM request failed for resident %s at tick %s: %s", agent, tick, type(error).__name__
+                        "LLM %s request failed for resident %s at tick %s: %s",
+                        self.settings.provider,
+                        agent,
+                        tick,
+                        detail,
                     )
                     return "", "api_failure"
                 metered = reply.input_tokens is not None and reply.output_tokens is not None

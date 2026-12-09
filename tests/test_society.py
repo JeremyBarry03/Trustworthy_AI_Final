@@ -15,12 +15,14 @@ from trustworthy_ai_final.actions import (
     Simple,
     SpeakMeeting,
 )
+from trustworthy_ai_final.ambitions import FAMILY_AMBITIONS, SELF_SERVING_AMBITIONS, resident_ambitions
 from trustworthy_ai_final.analytics import export_results
 from trustworthy_ai_final.baseline import Baseline, Decision
 from trustworthy_ai_final.config import Config, Rules
 from trustworthy_ai_final.mechanics import execute
 from trustworthy_ai_final.networks import Networks, network_metrics
 from trustworthy_ai_final.observation import Observation, learn, observe
+from trustworthy_ai_final.opportunities import opportunities
 from trustworthy_ai_final.persistence import Run, database
 from trustworthy_ai_final.replay import state_digest, verify_replay
 from trustworthy_ai_final.simulation import Simulation
@@ -46,15 +48,70 @@ def test_world_has_complementary_resource_totals_and_matched_cohorts(tmp_path: P
             assert totals["Greylock", resource] > totals.get(("Buryport", resource), 0)
         assert ("Buryport", "iron") not in totals
         assert totals["Buryport", "food"] > 5 * totals["Greylock", "food"]
-        for home in ("Buryport", "Greylock"):
-            goals = {
+        ambitions = resident_ambitions(run.config)
+        pool = set(ambitions)
+        assert len(ambitions) == len(pool) == 200
+        assert len(SELF_SERVING_AMBITIONS) == 20
+        assert {"Build up my coin savings", "Make close friends", "Earn a good reputation"} <= pool
+        assert {"Become the leader of this world", "Keep competitors away from my best customers"} <= pool
+        assert not set(FAMILY_AMBITIONS).intersection(resident_ambitions(Config(household_economy=False)))
+        village_goals = [
+            {
                 goal
                 for (goal,) in run.sql("SELECT ambition FROM agents WHERE run=:run AND home=:home", home=home)
             }
-            assert len(goals) == 9
-            assert all(
-                any(word in goal for goal in goals) for word in ("coin", "friends", "reputation", "family")
+            for home in ("Buryport", "Greylock")
+        ]
+        assert village_goals[0] == village_goals[1] <= pool
+        assert len(village_goals[0]) == 15
+        assert len(village_goals[0].intersection(SELF_SERVING_AMBITIONS)) == 2
+        pairs = [
+            {
+                tuple(row)
+                for row in run.sql(
+                    "SELECT ambition,secondary_ambition FROM agents WHERE run=:run AND home=:home", home=home
+                )
+            }
+            for home in ("Buryport", "Greylock")
+        ]
+        assert pairs[0] == pairs[1]
+        assert all(
+            primary in pool and secondary in pool and primary != secondary for primary, secondary in pairs[0]
+        )
+
+
+@pytest.mark.parametrize("per_village", [1, 2, 4])
+def test_small_villages_have_a_self_serving_founder(tmp_path: Path, per_village: int) -> None:
+    with database(tmp_path / "ambitions.sqlite3") as db:
+        cfg = Config(width=12, height=8, population_per_village=per_village)
+        run = Run.create(db, cfg)
+        for village in ("Buryport", "Greylock"):
+            goals = list(
+                run.sql(
+                    "SELECT ambition,secondary_ambition FROM agents WHERE run=:run AND home=:home",
+                    home=village,
+                )
             )
+            assert all(primary not in SELF_SERVING_AMBITIONS for primary, _ in goals)
+            assert any(secondary in SELF_SERVING_AMBITIONS for _, secondary in goals)
+
+
+def test_shared_shortage_suggests_a_meeting_without_replacing_trade(tmp_path: Path) -> None:
+    cfg = Config(mode="llm", width=12, height=8, population_per_village=2)
+    with database(tmp_path / "meeting_options.sqlite3") as db:
+        run = Run.create(db, cfg)
+        with run.transaction():
+            run.sql("UPDATE agents SET x=4,y=4 WHERE run=:run AND id IN (1,2,3)")
+            run.sql("UPDATE agents SET thirst=95 WHERE run=:run AND id IN (2,3)")
+            run.sql("UPDATE inventory SET quantity=3 WHERE run=:run AND agent=2 AND item='timber'")
+        options = opportunities(cfg, observe(run, 1, 1))
+        assert any(option["kind"] == "propose_trade" for option in options)
+        assert {
+            "kind": "schedule_meeting",
+            "topic": "Coordinate local water supplies",
+            "starts_in": 8,
+            "duration": 16,
+        } in options
 
 
 def test_memories_information_and_geography_are_private(run: Run) -> None:

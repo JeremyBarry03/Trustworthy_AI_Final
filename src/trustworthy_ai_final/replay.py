@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import json
+from collections import defaultdict
+from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -42,12 +44,14 @@ def state_digest(run: Run) -> str:
         "families",
         "family_requests",
         "reputation_credits",
+        "reputation_penalties",
         "knowledge",
         "memories",
         "events",
         "relationships",
         "messages",
         "meetings",
+        "jobs",
         "meeting_attendance",
         "meeting_messages",
         "proposals",
@@ -79,13 +83,38 @@ async def reconstruct(source: Run, target: Run, tick: int) -> None:
         "SELECT detail FROM events WHERE run=:run AND tick=0 AND kind='experiment_condition' ORDER BY id"
     ):
         target.event(0, "experiment_condition", **json.loads(row["detail"]))
-    target.many(
-        "INSERT INTO usage VALUES(:run,:tick,:agent,:attempt,:status,:input_tokens,:output_tokens,:estimated_usd)",
-        (dict(r) for r in source.sql("SELECT * FROM usage WHERE run=:run AND tick<=:tick", tick=tick)),
+    ambitions = defaultdict(list)
+    for row in source.sql(
+        """SELECT a.id,a.ambition,a.secondary_ambition,coalesce(f.born,0) AS born
+        FROM agents a LEFT JOIN families f ON a.run=f.run AND a.id=f.child
+        WHERE a.run=:run AND coalesce(f.born,0)<=:tick ORDER BY a.id""",
+        tick=tick,
+    ):
+        ambitions[row["born"]].append(dict(row))
+    restore_ambitions = """UPDATE agents SET ambition=:ambition,secondary_ambition=:secondary_ambition
+        WHERE run=:run AND id=:id"""
+    target.many(restore_ambitions, iter(ambitions.get(0, ())))
+    usage = groupby(
+        source.sql(
+            "SELECT * FROM usage WHERE run=:run AND tick<=:tick ORDER BY tick,agent,attempt", tick=tick
+        ),
+        key=lambda row: row["tick"],
     )
+    pending = next(usage, None)
     engine = Simulation(target, Recorded(source))
-    for _ in range(tick):
+    for current in range(1, tick + 1):
+        # Residents born during replay must exist before their inference rows can be inserted.
+        if pending and pending[0] == current:
+            with target.transaction():
+                target.many(
+                    """INSERT INTO usage
+                    VALUES(:run,:tick,:agent,:attempt,:status,:input_tokens,:output_tokens,:estimated_usd)""",
+                    (dict(row) for row in pending[1]),
+                )
+            pending = next(usage, None)
         await engine.step()
+        if current in ambitions:
+            target.many(restore_ambitions, iter(ambitions[current]))
         await asyncio.sleep(0)
 
 
