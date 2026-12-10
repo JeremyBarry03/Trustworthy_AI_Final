@@ -1,6 +1,8 @@
-# DATA405 · Two-village civilization simulator
+# Can AI neighbors rely on each other?
 
-Thirty LLM-driven residents share a 64 × 64 world. Buryport has productive farmland and freshwater. Greylock has pine forests, stone and iron. A mountain pass connects them. Track how geography, resource shortages and access shape trade and cooperation.
+**This project explores how cooperation emerges among autonomous agents with different personalities and ambitions. Thirty residents start in two villages connected by a mountain pass. Buryport has productive farmland and freshwater, while Greylock has timber, stone, and iron. Residents can gather supplies, barter, buy and sell goods, give gifts, organize meetings, and start families.
+
+LangGraph coordinates each resident's decisions. The simulator records what agents do, from proposing trades to actually transferring supplies. The paper follows a 30-day Claude Sonnet run and a 120-day Claude Haiku run to examine how agents coordinate and whether their exchanges get resources to residents who need them. [Selected figures from the paper](#figures-from-the-paper) appear below.
 
 ## Quick start
 
@@ -172,4 +174,36 @@ JSON exports include the configuration, final residents and inventory, daily met
 * In new runs, a delivered `communicate` message increases the recipient's trust in the sender by `social.conversation_trust` (default 0.02). This treats every delivered conversation equally, regardless of content. Trade and agreement proposals do not receive this increase. Older checkpoints default to zero for replay.
 * Daily NetworkX snapshots summarize cumulative interactions. Degree and betweenness use graph topology. PageRank uses nonnegative interaction strength. Community detection uses greedy modularity on an undirected projection that sums the two directions. Snapshots include density, cross-village edges and village assortativity. Undefined assortativity exports as JSON null. Isolated and deceased residents retain their nodes.
 
-Centrality measures describe interactions. Claims about leadership or influence require supporting event and message evidence. Hosted decisions can differ across fresh runs. Stored decisions support exact replay with the original mechanics. Travel uses local steps, messages carry fallible testimony, and agreements have no automatic enforcement.
+
+
+## Figures from the paper
+
+### Trade and coordination over 120 days
+
+The Haiku run recorded 529 completed trades, 604 gifts, and 139 scheduled meetings. The chart shows daily trade and coordination activity.
+
+![Daily trade volume, completed trades, cooperative events, and cross-village activity in the 120-day Haiku run](assets/haiku-trade-and-coordination.png)
+
+### Resource exchange between villages
+
+The curves show cumulative units transferred between Buryport and Greylock. Sonnet ran for 30 days and Haiku for 120, with different simulation settings.
+
+![Cumulative cross-village resource transfers by simulated day for the Sonnet and Haiku runs](assets/cross-village-resource-exchange.png)
+
+### Who held the remaining food?
+
+At the end of the 120-day Haiku run, Amelia and Rowan held 285 of the 408 food units in living residents' inventories. Fourteen residents died from deprivation during the run.
+
+![Amelia held 197 units and Rowan held 88, together accounting for 69.9% of remaining food](assets/haiku-remaining-food.png)
+
+### Estimated API cost over the first 30 days
+
+The estimated cost was $43.86 for Sonnet and $1.92 for Haiku over the first 30 simulated days. The runs used different simulation settings.
+
+![Estimated API costs over the first 30 days for Sonnet and Haiku](assets/first-30-days-api-cost.png)
+
+### Inventory inequality and founder survival
+
+The chart tracks inventory inequality among living residents and the share of the original 30 residents still alive during the 120-day Haiku run.
+
+![Inventory inequality rose and founder survival declined during the 120-day Haiku run](assets/haiku-inequality-and-survival.png)
