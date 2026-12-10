@@ -1,4 +1,4 @@
-# DATA405 · Two-village civilization simulator
+# DATA405 · 				Can AI Neighbors Rely On Each Other?
 
 Thirty LLM-driven residents share a 64 × 64 world. Buryport has productive farmland and freshwater. Greylock has pine forests, stone and iron. A mountain pass connects them. Track how geography, resource shortages and access shape trade and cooperation.
 
