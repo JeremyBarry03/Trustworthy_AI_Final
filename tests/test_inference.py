@@ -61,11 +61,10 @@ def test_cli_uses_gemini_key_and_persists_provider_and_usage(
         encoding="utf-8",
     )
     path = tmp_path / "gemini.sqlite3"
-    args = parser().parse_args(["--mode", "llm", "--days", "1", "--db", str(path), "--config", str(config)])
-    with pytest.raises(ValueError, match="Multiple LLM keys.*--provider"):
-        asyncio.run(command(args))
-    args.provider = "gemini"
-    asyncio.run(command(args))
+    options = ["--days", "1", "--db", str(path), "--config", str(config)]
+    with pytest.raises(ValueError, match="Multiple LLM keys.*--llm-provider"):
+        asyncio.run(command(parser().parse_args(["--mode", "llm", *options])))
+    asyncio.run(command(parser().parse_args(["--llm-provider", "gemini", *options])))
     assert "LLM provider Gemini | model gemini-3.1-flash-lite" in capsys.readouterr().out
     with database(path) as db:
         run_id = db.execute("SELECT id FROM runs").fetchone()[0]

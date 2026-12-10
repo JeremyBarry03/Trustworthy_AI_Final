@@ -67,7 +67,7 @@ def configure_new_llm_run(
         available = available_llm_providers()
         if len(available) > 1:
             choices = ", ".join(available)
-            raise ValueError(f"Multiple LLM keys are configured. Select --provider from {choices}.")
+            raise ValueError(f"Multiple LLM keys are configured. Select --llm-provider from {choices}.")
         if not available:
             raise ValueError("Set OPENAI_API_KEY, GEMINI_API_KEY or ANTHROPIC_API_KEY for an LLM run")
         provider = available[0]
@@ -117,7 +117,13 @@ def parser() -> argparse.ArgumentParser:
     args.add_argument("--db", type=Path, default=Path("data/civilizations.sqlite3"))
     args.add_argument("--config", type=Path, help="JSON experiment settings")
     args.add_argument("--mode", choices=["baseline", "llm"])
-    args.add_argument("--provider", choices=LLM_PROVIDER_NAMES, help="hosted provider for a new LLM run")
+    args.add_argument(
+        "--llm-provider",
+        "--provider",
+        dest="provider",
+        choices=LLM_PROVIDER_NAMES,
+        help="hosted provider for a new LLM run",
+    )
     args.add_argument("--seed", type=int)
     args.add_argument("--days", type=int, help="target elapsed days since the start of the run")
     args.add_argument("--export", type=Path, metavar="RESULTS.json")
@@ -217,10 +223,11 @@ def validate_arguments(args: argparse.Namespace) -> None:
         x is not None for x in (args.config, args.mode, args.seed, args.provider)
     ):
         raise ValueError(
-            "Saved runs use their persisted configuration. Supply --config, --mode, --provider or --seed on a new run."
+            "Saved runs use their persisted configuration. "
+            "Supply --config, --mode, --llm-provider or --seed on a new run."
         )
     if args.provider and args.mode == "baseline":
-        raise ValueError("--provider requires LLM mode")
+        raise ValueError("--llm-provider requires LLM mode")
     if args.days is not None and args.days < 1:
         raise ValueError("--days must be positive")
     if args.export_run and not args.export:

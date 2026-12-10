@@ -1,23 +1,56 @@
 # DATA405 · Two-village civilization simulator
 
-Thirty residents share a 64 × 64 world. Buryport has productive farmland and freshwater. Greylock has pine forests, stone and iron. A mountain pass connects them. The experiment varies geography, access, communication or resource renewal and records what individual decisions produce.
+Thirty residents share a 64 × 64 world. Buryport has productive farmland and freshwater. Greylock has pine forests, stone and iron. A mountain pass connects them. Compare an offline baseline with LLM-driven residents and track how geography, resource shortages and access shape trade and cooperation.
 
-## Run locally
+## Quick start
 
-Use PowerShell in the repository root. UV uses the project's Python 3.11 pin and locked dependencies.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/). In PowerShell, clone the repository and enter the folder containing `main.py` and `pyproject.toml`. If you already downloaded the project, `cd` to that folder and start with `uv sync --locked`.
 
 ```powershell
-# On this Windows installation, make UV available if the terminal cannot find it.
-if (!(Get-Command uv -ErrorAction SilentlyContinue)) {
-    $env:Path = "$env:LOCALAPPDATA\Programs\Python\Python311\Scripts;$env:Path"
-}
+git clone https://github.com/JeremyBarry03/Trustworthy_AI_Final.git
+cd Trustworthy_AI_Final
+uv sync --locked
 ```
 
+**Offline desktop.** Open the simulator without an API key, then press **Play** to start the clock.
+
 ```powershell
-uv sync --locked
+uv run python main.py --gui
+```
+
+**LLM desktop.** Hosted mode currently supports only Gemini, OpenAI, and Anthropic (Claude).
+
+| Provider | `--llm-provider` value | API key variable |
+| --- | --- | --- |
+| Gemini | `gemini` | `GEMINI_API_KEY` |
+| OpenAI | `openai` | `OPENAI_API_KEY` |
+| Anthropic (Claude) | `anthropic` | `ANTHROPIC_API_KEY` |
+
+Create `.env` in the repo root using the template, then fill in the key for your chosen provider.
+
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+```
+
+Alternatively, set the key for your current terminal session. This example uses PowerShell 7. The terminal variable takes priority over `.env`.
+
+```powershell
+$env:GEMINI_API_KEY = Read-Host "Gemini API key" -MaskInput
+```
+
+Launch with the matching provider value. This example uses Gemini. Omit `--gui` to run in the terminal.
+
+```powershell
+uv run python main.py --gui --mode llm --llm-provider gemini
+```
+
+![The simulator's World view showing Buryport, Greylock, and the mountain pass between them](assets/world.png)
+
+## Terminal runs and saved checkpoints
+
+```powershell
 uv run python main.py
-uv run python main.py --mode baseline --days 30 --seed 42 --export results/control.json
-uv run python main.py --config experiments/buryport_drought.json --export results/drought.json
 ```
 
 The default runs three days offline. Each new run prints an ID and saves to `data/civilizations.sqlite3`. Use `--db PATH` to select a different experiment database. Normal output summarizes each day. `--verbosity verbose` includes individual actions and rejection reasons. `--verbosity quiet` prints run and checkpoint information.
@@ -36,18 +69,9 @@ uv run python main.py --reset $runId
 
 ## Pygame desktop
 
-From the repository root, open the simulator with the following commands.
-
-```powershell
-uv sync --locked
-uv run python main.py --gui
-```
-
-The desktop opens paused in World with 15 named residents per village under the default configuration. Names are assigned deterministically by resident ID. Existing saved runs retain their original names. Set `named_agents` to `false` in a new run's JSON configuration to use numbered resident names. Baseline runs offline. For hosted decisions, set a provider key as described below and use `uv run python main.py --gui --mode llm`. The toolbar shows the resolved provider, simulated clock, living population and estimated spend at the displayed checkpoint. A simulated day begins at 00:00 and spans the configured number of ticks.
+The desktop opens paused in World with 15 named residents per village under the default configuration. Names are assigned deterministically by resident ID. Existing saved runs retain their original names. Set `named_agents` to `false` in a new run's JSON configuration to use numbered resident names. The toolbar shows the resolved provider, simulated clock, living population and estimated spend at the displayed checkpoint. A simulated day begins at 00:00 and spans the configured number of ticks.
 
 New runs give residents the coordinates of both village centers and a shared meeting place on the existing mountain pass. The World view labels that location. Residents may choose whether to visit or arrange a meeting. The crossing setting remains authoritative and is included in their shared geography. Set `shared_geography` to `false` in a new configuration to omit this information. Existing checkpoints retain their original knowledge.
-
-The [World atlas](docs/world.png) and [Network explorer](docs/networks.png) screenshots show the same baseline run at tick 48 with seed 42.
 
 | Screen | Controls and evidence |
 | --- | --- |
@@ -62,7 +86,7 @@ The [World atlas](docs/world.png) and [Network explorer](docs/networks.png) scre
 
 ```powershell
 uv run python main.py --gui --mode baseline --seed 42 --days 30
-uv run python main.py --gui --config experiments/buryport_drought.json
+uv run python main.py --gui --config configs/buryport_drought.json
 uv run python main.py --list
 $runId = Read-Host "Saved run ID"
 uv run python main.py --gui --resume $runId
@@ -76,14 +100,7 @@ uv run python main.py --gui --resume $runId
 
 ## LLM mode
 
-Set `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `OPENAI_API_KEY` in `.env` or in your shell. In the desktop app, open **Run menu → Start a new run**, choose **LLM**, then select **Claude**, **Gemini**, or **OpenAI**. The desktop also shows a picker when launched into LLM mode with multiple keys and no provider or model specified. New terminal runs with multiple keys require an explicit provider or model. Use `--provider anthropic`, `--provider gemini`, or `--provider openai`. A single key can be selected automatically. The run stores the selected provider and model for resume. Switching providers for a new run uses the selected provider's default model and pricing. Local credentials, databases and results are ignored by Git.
-
-```powershell
-if (!(Test-Path .env)) { Copy-Item .env.example .env }
-# Set ANTHROPIC_API_KEY in .env before starting either example.
-uv run python main.py --gui --mode llm --provider anthropic
-uv run python main.py --mode llm --provider anthropic --days 1 --export results/claude.json
-```
+In the desktop app, open **Run menu → Start a new run**, choose **LLM**, then select your provider. A single configured key can be selected automatically. With several keys, the desktop shows a picker if no provider or model was specified. For terminal runs with several keys, pass `--llm-provider` or specify a model in the configuration. Saved runs keep the original provider and model. The `.env` file and local databases are ignored by Git.
 
 One compiled LangGraph accepts a fresh private observation per resident. The workflow combines visible tiles and neighbors with retrieved episodes, assesses needs and prompts for an intended plan. Periodic reflection and reflection after significant experiences use the same request. OpenAI and Gemini receive a JSON schema derived from the plan model. Claude receives a JSON-only instruction because its grammar compiler rejects the full action schema. Pydantic validates every reply, including action counts and field lengths. The app also accepts otherwise valid JSON wrapped in a Markdown code fence. After five consecutive invalid replies or failed requests, the run finishes its in-flight batch, skips the remaining calls for that tick, and pauses. The terminal log reports validation error types, provider error classes, and HTTP status codes when available. A subsequent Play, Step, or terminal resume clears the failure streak.
 
@@ -155,7 +172,18 @@ uv run python -c "from trustworthy_ai_final.config import Config; print(Config()
 | Clock and cognition | `days`, `ticks_per_day`, `decisions_per_day`, `plan_limit`, `memory_limit`, `reflection_days` |
 | Mechanics and model | `rules` controls energy, needs, harm, vision, recipes, buildings and offer lifetime. `social` sets trust updates. `llm` sets the model, unit prices, spending limit, concurrency, timeout, retries and context/output limits. |
 
-For a paired drought experiment, run both 30-day commands from the first section with the same seed, then compare daily `production_by_region`, trades, gifts and survival. Repeat across seeds before drawing conclusions.
+To rerun the 30-day seed-42 comparison, export each run to a new filename.
+
+```powershell
+uv run python main.py --mode baseline --days 30 --seed 42 --export results/control-rerun.json
+uv run python main.py --config configs/buryport_drought.json --export results/drought-rerun.json
+```
+
+Compare daily `production_by_region`, trades, gifts and survival. Repeat across seeds before drawing conclusions.
+
+## Saved results
+
+[The results folder](results/) contains the seed-42 baseline and drought JSON exports and two Anthropic runs. The Anthropic runs have JSON exports and text recaps ending at ticks 720 and 2880. The 720-tick run also includes a daily metrics CSV. New exports stay local by default.
 
 ## Interpret the data
 

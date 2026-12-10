@@ -9,7 +9,14 @@ dist/
 .env.*
 !.env.example
 /data/
-/results/
+/results/*
+!/results/9826483e5b014d9994ced6d67441edb2-t720-recap.txt
+!/results/9826483e5b014d9994ced6d67441edb2-t720.csv
+!/results/9826483e5b014d9994ced6d67441edb2-t720.json
+!/results/fb8c45b73d784edca8f685780384742b-t2880-recap.txt
+!/results/fb8c45b73d784edca8f685780384742b-t2880.json
+!/results/seed42-30days.json
+!/results/seed42-drought.json
 .run-locks/
 *.sqlite3
 *.sqlite3-*
