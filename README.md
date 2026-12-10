@@ -1,6 +1,6 @@
 # DATA405 · Two-village civilization simulator
 
-Thirty residents share a 64 × 64 world. Buryport has productive farmland and freshwater. Greylock has pine forests, stone and iron. A mountain pass connects them. Compare an offline baseline with LLM-driven residents and track how geography, resource shortages and access shape trade and cooperation.
+Thirty LLM-driven residents share a 64 × 64 world. Buryport has productive farmland and freshwater. Greylock has pine forests, stone and iron. A mountain pass connects them. Track how geography, resource shortages and access shape trade and cooperation.
 
 ## Quick start
 
@@ -12,13 +12,7 @@ cd Trustworthy_AI_Final
 uv sync --locked
 ```
 
-**Offline desktop.** Open the simulator without an API key, then press **Play** to start the clock.
-
-```powershell
-uv run python main.py --gui
-```
-
-**LLM desktop.** Hosted mode currently supports only Gemini, OpenAI, and Anthropic (Claude).
+Hosted mode currently supports only Gemini, OpenAI, and Anthropic (Claude).
 
 | Provider | `--llm-provider` value | API key variable |
 | --- | --- | --- |
@@ -28,32 +22,23 @@ uv run python main.py --gui
 
 Create `.env` in the repo root using the template, then fill in the key for your chosen provider.
 
-```powershell
-if (!(Test-Path .env)) { Copy-Item .env.example .env }
-notepad .env
-```
-
 Alternatively, set the key for your current terminal session. This example uses PowerShell 7. The terminal variable takes priority over `.env`.
 
 ```powershell
 $env:GEMINI_API_KEY = Read-Host "Gemini API key" -MaskInput
 ```
 
-Launch with the matching provider value. This example uses Gemini. Omit `--gui` to run in the terminal.
+Launch with the matching provider value. This example uses Gemini. Press **Play** to start the simulation, or omit `--gui` to run it in the terminal.
 
 ```powershell
-uv run python main.py --gui --mode llm --llm-provider gemini
+uv run python main.py --gui --mode llm --llm-provider gemini --days 30
 ```
 
-![The simulator's World view showing Buryport, Greylock, and the mountain pass between them](assets/world.png)
+![World atlas with Buryport, Greylock, the mountain pass, and the village census](assets/world.png)
 
-## Terminal runs and saved checkpoints
+## Saved checkpoints
 
-```powershell
-uv run python main.py
-```
-
-The default runs three days offline. Each new run prints an ID and saves to `data/civilizations.sqlite3`. Use `--db PATH` to select a different experiment database. Normal output summarizes each day. `--verbosity verbose` includes individual actions and rejection reasons. `--verbosity quiet` prints run and checkpoint information.
+Each terminal run prints an ID and saves to `data/civilizations.sqlite3`. Use `--db PATH` to select a different database. `--verbosity verbose` includes individual actions and rejection reasons. `--verbosity quiet` prints run and checkpoint information.
 
 ```powershell
 uv run python main.py --list
@@ -85,8 +70,6 @@ New runs give residents the coordinates of both village centers and a shared mee
 **Run menu.** Every completed tick is already saved. Use **Save checkpoint** to confirm its tick, **Resume a saved run** to switch, or **Start a new run** to choose the policy and conditions. New runs inherit the current configuration and get a new ID. The drought preset retains 25% of Buryport food renewal from day one. The abundance preset doubles the configured food capacity ceilings in both villages. The closed crossing uses the engine's existing access rule. The engine records the selected intervention at settlement. Creating a new run or replacing an export requires confirmation.
 
 ```powershell
-uv run python main.py --gui --mode baseline --seed 42 --days 30
-uv run python main.py --gui --config configs/buryport_drought.json
 uv run python main.py --list
 $runId = Read-Host "Saved run ID"
 uv run python main.py --gui --resume $runId
@@ -94,7 +77,9 @@ uv run python main.py --gui --resume $runId
 
 **Network measures.** Social edge width uses interaction count and edge color encodes positive, neutral or negative trust. Economic width uses units transferred, including gifts and both barter legs. Information width counts transmissions. **Last simulated day** recomputes counts from messages in that tick window. A gold midpoint marks a cross-village edge. Metrics use the displayed, filtered graph. Community counts include isolated residents as singleton groups. PageRank uses nonnegative interaction weights. Undefined assortativity displays as N/A. The communication ledger supplies evidence of delivery only.
 
-**Exports and history.** Use **Export Recap** in the Run menu or Analytics to save a readable timeline through the current checkpoint to `results/<run-id>-t<tick>-recap.txt`. It includes daily totals and selected events such as completed barters with quantities, village crossings, messages, meetings, agreements, construction and deaths. Analytics also writes the full backend JSON export or a long-form daily CSV under `results/<run-id>-t<tick>.*`. With `--export PATH.json`, reaching the horizon requests a JSON export to that path. CSV columns are `run_id,day,tick,metric,value`. Existing databases gain a table for end-of-day village observations. Charts leave gaps for older village measurements the original checkpoint lacks. Historical reconstruction can recover them by executing recorded decisions offline. Its duration increases with the target tick.
+![Network Explorer showing resident connections grouped by village, with filters and network metrics](assets/networks.png)
+
+**Exports and history.** Use **Export Recap** in the Run menu or Analytics to save a readable timeline through the current checkpoint to `results/<run-id>-t<tick>-recap.txt`. It includes daily totals and selected events such as completed barters with quantities, village crossings, messages, meetings, agreements, construction and deaths. Analytics also writes the full backend JSON export or a long-form daily CSV under `results/<run-id>-t<tick>.*`. With `--export PATH.json`, reaching the horizon requests a JSON export to that path. CSV columns are `run_id,day,tick,metric,value`. Existing databases gain a table for end-of-day village observations. Charts leave gaps for older village measurements the original checkpoint lacks. Historical reconstruction can recover them by replaying recorded decisions. Its duration increases with the target tick.
 
 **Art and inspection limits.** The original pixel tiles and sprites are generated locally in `src/trustworthy_ai_final/ui/pixels.py`. The crossing is a mountain pass. Riverbanks are traversable. Shelter and garden sprites require recorded construction. The backend has no separate bridge or mine building type. The ledger shows the latest 600 events. Profiles show recent memories, reflections and 24 last-seen tiles, with up to 32 transfer or message records per ordered pair. JSON includes the full event and exchange ledgers.
 
@@ -117,7 +102,7 @@ All providers default to four concurrent requests, a 45-second timeout and one t
 | Component | Responsibility |
 | --- | --- |
 | `config.py`, `world.py` | Validate experimental conditions, generate terrain and deposits, and assign both villages the same set of Big Five profiles in independently shuffled order. |
-| `observation.py`, `baseline.py` | Construct detached, local views and run the seeded comparison policy. Residents keep last-seen tiles and their own episodic history. Retrieval scores importance, age and relevance to needs and goals. |
+| `observation.py` | Construct detached, local views. Residents keep last-seen tiles and their own episodic history. Retrieval scores importance, age and relevance to needs and goals. |
 | `cognition.py`, `llm.py`, `actions.py` | Plan from the private view, meter provider attempts and validate intentions. Messages enter the recipient's memory with their speaker's identity. |
 | `simulation.py`, `mechanics.py`, `economy.py` | Freeze each decision phase, collect decisions asynchronously, rotate action priority and resolve movement, production, survival and bilateral interactions. |
 | `persistence/`, `replay.py` | Store normalized, run-scoped SQLite records, apply the schema migration, checkpoint ticks and verify recorded runs. |
@@ -131,7 +116,7 @@ The package lives under `src/trustworthy_ai_final/`. Each day has 24 ticks by de
 * **Exchange.** Gifts transfer immediately. A trade offer names both items, both quantities and the intended recipient. Only that recipient can accept or reject it. Both residents must be alive and within the configured interaction range at settlement. New runs default to three cardinal steps. Older saved runs retain their original range of one. Offers reserve no stock. Acceptance checks both inventories inside a SQLite savepoint. Failure rolls back both transfers, relationship changes and energy costs. Participants and nearby witnesses remember the exact quantities of completed barters. Inspect a resident's observed rates in **Agents → Exchange**. LLM residents can use those local observations to negotiate their own rates in their regular decisions. Agreements record text and voluntary acceptance. Residents decide whether to follow through.
 * **Group meetings.** A resident can organize a meeting at their current tile with a topic and a duration of 2–24 ticks. Nearby residents see active meetings and may join or leave voluntarily. A joined resident can speak to other joined, living attendees who are physically in range of both the meeting and speaker. Meetings end at their end tick. Crossing and communication settings apply. Meeting events, attendance and delivered messages are saved, exported and reconstructed during replay. Group messages appear in resident histories and the information network. Conversation trust applies to each recipient.
 * **Growth, wealth and reputation.** In new runs, both villages aim to keep residents healthy, grow through voluntary families, and build wealth through production and exchange. The founding residents start with 12 coins each by default. Residents can trade goods for coins, barter goods directly or give gifts. Births never create coins. Market-valued wealth counts living residents' coins and goods with a recorded price. The price is the median unit rate from completed coin trades in the last seven simulated days. Goods without a recent price are counted separately and excluded from the valuation. Reputation is public to nearby residents and separate from their personal trust. Completed trades, construction, tending gardens, material gifts and care can each earn one reputation point per resident per day.
-* **Families.** Two mutually trusting adults in the same village can invite and accept a family after meeting their own ration needs. One must stand at a shelter in that village, both must have spare food and water, and neither can already support a living dependent child. Each guardian contributes two food and two water by default. Nearby guardians can share spare rations as those stores run out. Children consume rations and mature after seven simulated days by default, then start taking their own actions. Both the offline baseline and LLM policy support these mechanics. The daily LLM attempt limit is still based on the founding population, with adults sharing that allowance as the village grows.
+* **Families.** Two mutually trusting adults in the same village can invite and accept a family after meeting their own ration needs. One must stand at a shelter in that village, both must have spare food and water, and neither can already support a living dependent child. Each guardian contributes two food and two water by default. Nearby guardians can share spare rations as those stores run out. Children consume rations and mature after seven simulated days by default, then start taking their own actions. The daily LLM attempt limit is still based on the founding population, with adults sharing that allowance as the village grows.
 
 Use **Agents → Family** to follow links between parents and children. Children start at the family shelter in their parents' home village and stay there until adulthood. Use **Analytics → Wealth** for cash, coin spending, cash inequality and market-valued wealth. **Analytics → Growth** shows births, dependent children, founder survival and average reputation. In Networks, cycle **Node size** to **Reputation** or **Cash**. The export includes family records, reputation credits, and the current market prices. Use `civic_economy: false` in a new JSON configuration to turn these mechanics off for a comparison run. Older saves retain their original rules.
 
@@ -167,19 +152,10 @@ uv run python -c "from trustworthy_ai_final.config import Config; print(Config()
 | World and cohort | `width`, `height`, `population_per_village`, `seed`, `personality_mean`, `personality_sd`, `starting_inventory` |
 | Terrain and deposits | `buryport_terrain` and `greylock_terrain` set relative terrain frequencies away from the river and pass. `buryport` and `greylock` set per-resource capacity ceilings. |
 | Productivity | `rules.renewal_per_day` sets common replenishment. An entry in `biome_renewal` can override all five rates for one named village. |
-| Intervention | `shock` specifies village, resource, first affected day and percentage of normal renewal retained. The supplied drought retains 25% of Buryport food renewal from day eight onward. Existing food stays in place. |
+| Intervention | `shock` specifies village, resource, first affected day and percentage of normal renewal retained. Existing supplies stay in place. |
 | Access | `communication` controls messages and textual agreements. Trading and gifting remain separate experimental channels. `cross_village_access` controls passage, sight and face-to-face contact across the regional boundary. |
 | Clock and cognition | `days`, `ticks_per_day`, `decisions_per_day`, `plan_limit`, `memory_limit`, `reflection_days` |
 | Mechanics and model | `rules` controls energy, needs, harm, vision, recipes, buildings and offer lifetime. `social` sets trust updates. `llm` sets the model, unit prices, spending limit, concurrency, timeout, retries and context/output limits. |
-
-To rerun the 30-day seed-42 comparison, export each run to a new filename.
-
-```powershell
-uv run python main.py --mode baseline --days 30 --seed 42 --export results/control-rerun.json
-uv run python main.py --config configs/buryport_drought.json --export results/drought-rerun.json
-```
-
-Compare daily `production_by_region`, trades, gifts and survival. Repeat across seeds before drawing conclusions.
 
 ## Saved results
 
@@ -196,18 +172,4 @@ JSON exports include the configuration, final residents and inventory, daily met
 * In new runs, a delivered `communicate` message increases the recipient's trust in the sender by `social.conversation_trust` (default 0.02). This treats every delivered conversation equally, regardless of content. Trade and agreement proposals do not receive this increase. Older checkpoints default to zero for replay.
 * Daily NetworkX snapshots summarize cumulative interactions. Degree and betweenness use graph topology. PageRank uses nonnegative interaction strength. Community detection uses greedy modularity on an undirected projection that sums the two directions. Snapshots include density, cross-village edges and village assortativity. Undefined assortativity exports as JSON null. Isolated and deceased residents retain their nodes.
 
-The offline policy is a programmed experimental control. Its rules select exchanges, exploration and subsistence actions. Centrality measures describe interactions. Claims about leadership or influence require supporting event and message evidence. Hosted decisions can differ across fresh runs. Stored decisions support exact replay with the original mechanics. Travel uses local steps, messages carry fallible testimony, and agreements have no automatic enforcement.
-
-## Verify
-
-```powershell
-uv run pytest -q
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy src
-uv build
-```
-
-The suite uses temporary SQLite databases and simulated provider responses. It exercises conservation, consent, private memory, seeded resumption, replay, graph reconstruction, interventions, provider failures, concurrency and spending limits.
-
-The private episodic memory design draws on [Stanford Generative Agents](https://github.com/joonspk-research/generative_agents). The separation between resident intentions and world adjudication draws on [DeepMind Concordia](https://github.com/google-deepmind/concordia). The implementation is original.
+Centrality measures describe interactions. Claims about leadership or influence require supporting event and message evidence. Hosted decisions can differ across fresh runs. Stored decisions support exact replay with the original mechanics. Travel uses local steps, messages carry fallible testimony, and agreements have no automatic enforcement.
