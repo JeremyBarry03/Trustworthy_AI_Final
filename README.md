@@ -1,9 +1,4 @@
-<<<<<<< HEAD
-# Can AI neighbors rely on each other?
-=======
-# DATA405 · 				Can AI Neighbors Rely On Each Other?
->>>>>>> 47f4f3522ee1f6fc959522f9da54980c9a6ff365
-
+# 				Can AI Neighbors Rely On Each Other?
 **This project explores how cooperation emerges among autonomous agents with different personalities and ambitions. Thirty residents start in two villages connected by a mountain pass. Buryport has productive farmland and freshwater, while Greylock has timber, stone, and iron. Residents can gather supplies, barter, buy and sell goods, give gifts, organize meetings, and start families.
 
 LangGraph coordinates each resident's decisions. The simulator records what agents do, from proposing trades to actually transferring supplies. The paper follows a 30-day Claude Sonnet run and a 120-day Claude Haiku run to examine how agents coordinate and whether their exchanges get resources to residents who need them. [Selected figures from the paper](#figures-from-the-paper) appear below.
